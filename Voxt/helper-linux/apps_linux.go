@@ -165,7 +165,12 @@ func desktopSearchDirs() []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, ".local", "share", "applications"))
 	}
-	dirs = append(dirs, "/usr/share/applications", "/var/lib/snapd/desktop/applications")
+	dirs = append(dirs,
+		"/usr/local/share/applications",
+		"/usr/share/applications",
+		"/var/lib/snapd/desktop/applications",
+		"/var/lib/flatpak/exports/share/applications",
+	)
 	return dirs
 }
 
@@ -232,6 +237,9 @@ func loadDesktopIconPNG(ref proto.AppRef) []byte {
 	for _, base := range []string{
 		"/usr/share/icons/hicolor/64x64/apps",
 		"/usr/share/icons/hicolor/128x128/apps",
+		"/usr/share/icons/hicolor/48x48/apps",
+		"/usr/local/share/icons/hicolor/64x64/apps",
+		"/usr/local/share/icons/hicolor/48x48/apps",
 		"/usr/share/pixmaps",
 	} {
 		if b, err := os.ReadFile(filepath.Join(base, iconName+".png")); err == nil {
@@ -242,9 +250,6 @@ func loadDesktopIconPNG(ref proto.AppRef) []byte {
 }
 
 func captureScreenJPEG() ([]byte, error) {
-	if !hasCommand("gnome-screenshot") {
-		return nil, exec.ErrNotFound
-	}
 	tmp, err := os.CreateTemp("", "voxt-screen-*.png")
 	if err != nil {
 		return nil, err
@@ -253,8 +258,17 @@ func captureScreenJPEG() ([]byte, error) {
 	_ = tmp.Close()
 	defer os.Remove(path)
 
-	if err := exec.Command("gnome-screenshot", "-w", "-f", path).Run(); err != nil {
-		return nil, err
+	switch {
+	case hasCommand("gnome-screenshot"):
+		if err := exec.Command("gnome-screenshot", "-w", "-f", path).Run(); err != nil {
+			return nil, err
+		}
+	case hasCommand("grim"):
+		if err := exec.Command("grim", path).Run(); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, exec.ErrNotFound
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
