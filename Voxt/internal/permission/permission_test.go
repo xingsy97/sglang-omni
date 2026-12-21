@@ -27,9 +27,9 @@ func TestFake(t *testing.T) {
 // logs them; Windows has no macOS-style gate; elsewhere they are unknown.
 func TestNative(t *testing.T) {
 	n := Native()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 		if n.Microphone() != Granted || !n.AccessibilityTrusted() || n.SpeechRecognition() != Granted {
-			t.Error("a Windows permission is not granted")
+			t.Errorf("a %s permission is not granted", runtime.GOOS)
 		}
 		return
 	}
