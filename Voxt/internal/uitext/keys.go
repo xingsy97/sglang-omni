@@ -30,8 +30,11 @@ func HotkeyTextFor(translator *i18n.Translator, keys string) string {
 		return strings.TrimSpace(keys)
 	}
 	glyph := map[string]string{proto.ModControl: "⌃", proto.ModOption: "⌥", proto.ModShift: "⇧", proto.ModCommand: "⌘"}
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		glyph = map[string]string{proto.ModControl: "Ctrl", proto.ModOption: "Alt", proto.ModShift: "Shift", proto.ModCommand: "Win"}
+	case "linux":
+		glyph = map[string]string{proto.ModControl: "Ctrl", proto.ModOption: "Alt", proto.ModShift: "Shift", proto.ModCommand: "Super"}
 	}
 	var parts []string
 	if _, ok := c.Mods[proto.ModFn]; ok {
@@ -111,8 +114,11 @@ func keyGlyphFor(translator *i18n.Translator, k string) string {
 
 // SystemName is the operating system's name in user-facing guidance.
 func SystemName() string {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return i18n.T("Windows")
+	case "linux":
+		return "Linux"
 	}
 	return "macOS" // a brand name, not translated (the catalog's is for the sounds source)
 }

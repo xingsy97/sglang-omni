@@ -147,7 +147,7 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// shorter one scrolls the list, with a fade at its foot as the
 	// sidebar's.
 	ui.Column(c).AlignItems(ui.Center).Padding(px(t, 2), 0).Shrink(0).Children(func() {
-		railButton(c, "rail-search", icons.Magnifer, i18n.T("Command palette"), i18n.T("Command palette")+" (⌘K)", false, "", actions.openPalette)
+		railButton(c, "rail-search", icons.Magnifer, i18n.T("Command palette"), i18n.T("Command palette")+" ("+platformAccel("K")+")", false, "", actions.openPalette)
 	})
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
@@ -184,7 +184,7 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 		railButton(c, "rail"+p.Path, ic, p.Title, tip, p.Selected, p.Badge, func() { actions.navigate(p.Path) })
 		return
 	}
-	tip, dot := tip+" (⌘,)", ""
+	tip, dot := tip+" ("+platformAccel(",")+")", ""
 	if state.NoticesCount > 0 {
 		tip = state.NoticesLabel + " · " + tip
 		dot = "notices"
@@ -310,14 +310,14 @@ func sidebarSearch(c *ui.Context, actions navActions) {
 	k := tok(t)
 	ui.Column(c).Shrink(0).Padding(0, px(t, 10), px(t, sp2)).Children(func() {
 		b := ui.ButtonBase(c.Key("nav-search")).Padding(px(t, 6), px(t, sp2)).Gap(px(t, sp2)).Radius(px(t, radiusControl)).
-			Background(k.Bg).Border(1, k.Line).Justify(ui.Start).Label(i18n.T("Command palette")).Tooltip(i18n.T("Command palette") + " (⌘K)")
+			Background(k.Bg).Border(1, k.Line).Justify(ui.Start).Label(i18n.T("Command palette")).Tooltip(i18n.T("Command palette") + " (" + platformAccel("K") + ")")
 		if b.Hovered() {
 			b.Border(1, k.G[4])
 		}
 		b.Children(func() {
 			ui.Icon(c, icons.Magnifer.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3)
 			ui.Text(c, i18n.T("Search")).FontSize(px(t, fsCaption)).TextColor(k.Text3).SingleLine().Grow(1).MinWidth(0)
-			ui.Text(c, "⌘K").FontSize(px(t, fsMicro)).TextColor(k.Text3)
+			ui.Text(c, platformAccel("K")).FontSize(px(t, fsMicro)).TextColor(k.Text3)
 		})
 		if b.Clicked() {
 			actions.openPalette()

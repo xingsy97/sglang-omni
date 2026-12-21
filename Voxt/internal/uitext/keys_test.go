@@ -41,6 +41,15 @@ func TestHotkeyText(t *testing.T) {
 		} {
 			cases[keys] = want
 		}
+	} else if runtime.GOOS == "linux" {
+		for keys, want := range map[string]string{
+			"Fn+Shift": "fn Shift", "RightCommand": "Right Super", "RightOption": "Right Alt",
+			"Control+Command+V": "Ctrl Super V", "Control+Option+Space": "Ctrl Alt Space", "Option+Space": "Alt Space",
+			"Control+Delete": "Ctrl Delete", "Option+Tab": "Alt Tab", "Control+RightOption": "Ctrl Right Alt",
+			"Option+Shift": "Alt Shift", "Option+Mouse4": "Alt Mouse button 4",
+		} {
+			cases[keys] = want
+		}
 	}
 	for keys, want := range cases {
 		if got := HotkeyText(keys); got != want {
@@ -54,7 +63,7 @@ func TestHotkeyTextExplicitLocale(t *testing.T) {
 	i18n.SetLocale("en")
 	t.Cleanup(func() { i18n.SetLocale(previous) })
 	want := "⌃删除"
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		want = "Ctrl 删除"
 	}
 	if got := HotkeyTextFor(i18n.NewTranslator("zh-Hans"), "Control+Delete"); got != want {
@@ -92,6 +101,13 @@ func TestHotkeyGlyphs(t *testing.T) {
 		} {
 			cases[keys] = want
 		}
+	} else if runtime.GOOS == "linux" {
+		for keys, want := range map[string]string{
+			"Fn+Shift": "fn Shift", "Fn+Control": "fn Ctrl", "Control+Command+V": "Ctrl Super V",
+			"RightCommand": "Right Super", "RightOption+Shift": "Right Alt Shift", "Option+Space": "Alt Space", "Command+Shift+k": "Shift Super K",
+		} {
+			cases[keys] = want
+		}
 	}
 	for keys, want := range cases {
 		if got := HotkeyGlyphs(keys); got != want {
@@ -106,7 +122,7 @@ func TestShortcutTextExplicitLocale(t *testing.T) {
 	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
 	translator := i18n.NewTranslator("zh-Hans")
 	want := "右 ⌥ 空格"
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		want = "右 Alt 空格"
 	}
 	if got := HotkeyTextFor(translator, "RightOption+Space"); got != want {

@@ -89,6 +89,8 @@ func TestAppEnhancementTextFor(t *testing.T) {
 	want := "⌘回车"
 	if runtime.GOOS == "windows" {
 		want = "Win 回车"
+	} else if runtime.GOOS == "linux" {
+		want = "Super 回车"
 	}
 	if got := AutoKeyLabelFor(translator, "Command+Return"); got != want {
 		t.Errorf("AutoKeyLabelFor = %q, want %q", got, want)

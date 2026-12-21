@@ -70,12 +70,12 @@ func centeredPageHeader(c *ui.Context, maxW float32, title string, trailing func
 func centeredPageHeaderBy(c *ui.Context, maxW float32, title string, byTitle, trailing func()) {
 	t := c.Theme()
 	frame := ui.Row(c).MinHeight(titleBarHeight).Shrink(0).AlignItems(ui.Stretch).Justify(ui.Center).Padding(0, 0, 0, headerInset).DragWindow()
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "darwin" {
 		frame.Height(titleBarHeight)
 	}
 	frame.Children(func() {
 		row := ui.Row(c).Grow(1).MaxWidth(px(t, maxW)).AlignItems(ui.Center).Padding(0, px(t, sp6)).Gap(px(t, sp2))
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS != "darwin" {
 			// Long toolbars can need another line with the wide sidebar or larger text.
 			row.MinWidth(0).Wrap().Justify(ui.End).AlignContent(ui.Center).PaddingY(px(t, sp1))
 		}
@@ -92,6 +92,23 @@ func centeredPageHeaderBy(c *ui.Context, maxW float32, title string, byTitle, tr
 			}
 		})
 	})
+}
+
+// platformAccel formats a primary-modifier shortcut for display: ⌘K on macOS,
+// Ctrl+K on Linux and Windows.
+func platformAccel(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + key
+	}
+	return "Ctrl+" + key
+}
+
+// platformShiftAccel formats a Shift+primary-modifier shortcut for display.
+func platformShiftAccel(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⇧⌘" + key
+	}
+	return "Ctrl+Shift+" + key
 }
 
 // pageColumn is a page's one column of content, in its scroll view: the

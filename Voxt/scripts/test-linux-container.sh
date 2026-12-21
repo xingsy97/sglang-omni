@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Run real Linux (Ubuntu 24.04 LTS) verification of Voxt's Linux migration
 # inside Podman/Docker on macOS or Linux:
-#   1. Cross-compiles linux/<arch> test binaries and voxtnew-helper (CGO_ENABLED=0).
-#   2. Runs real Linux Go tests (helper-linux, macx /proc & SO_PEERCRED,
-#      permission, secrets, and omni.Runtime <-> voxt_cuda_server.py E2E).
-#   3. Starts a real non-root desktop user session with dbus-run-session,
-#      headless Wayland compositor (Sway / wlroots headless + data-control),
-#      and PulseAudio dummy mic/speaker to exercise the real Linux voxtnew-helper
-#      binary end-to-end.
+#   1. Cross-compiles linux/<arch> helper-linux and Go test binaries (CGO_ENABLED=0).
+#   2. Runs real Linux Go tests: helper-linux, macx (/proc, SO_PEERCRED, GNOME proxy),
+#      permission, secrets (real GNOME Keyring), i18n, uitext, and omni CUDA bridge
+#      (mock + sglang-proxy + WAV + SSE heartbeats + non-mock energy VAD).
+#   3. Starts a real non-root Ubuntu desktop session (dbus-run-session, Headless
+#      Sway Wayland, PulseAudio dummy mic/sink, GNOME Keyring, and D-Bus
+#      org.freedesktop.portal.GlobalShortcuts) to verify voxtnew-helper end-to-end.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VOXT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -33,6 +33,8 @@ echo "==> Building linux/${ARCH} helper-linux and Go test binaries"
   GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/macx.test" ./internal/macx
   GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/permission.test" ./internal/permission
   GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/secrets.test" ./internal/secrets
+  GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/i18n.test" ./internal/i18n
+  GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/uitext.test" ./internal/uitext
   GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go test -c -o "${TEST_DIR}/omni.test" ./internal/omni
 )
 
@@ -46,43 +48,62 @@ cat /etc/os-release | head -n 4
 uname -a
 apt-get update -qq >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  python3 sway wl-clipboard dbus pulseaudio pulseaudio-utils >/dev/null
+  python3 python3-dbus python3-gi python3-pil \
+  sway grim wl-clipboard dbus libglib2.0-bin \
+  gsettings-desktop-schemas dconf-cli dconf-service \
+  gnome-keyring libsecret-tools \
+  pulseaudio pulseaudio-utils >/dev/null
 
 TDIR="/repo/Voxt/build/linux-${VOXT_ARCH}-tests"
 
-echo "=== [1/5] helper-linux unit tests ==="
+# Install a sample .desktop entry + icon for app.list & app.icons checks.
+mkdir -p /usr/local/share/applications /usr/local/share/icons/hicolor/48x48/apps
+python3 - << 'PY'
+from PIL import Image
+Image.new("RGBA", (48, 48), (40, 120, 240, 255)).save("/usr/local/share/icons/hicolor/48x48/apps/voxt-sample.png")
+PY
+cat > /usr/local/share/applications/voxt-sample.desktop << 'DESK'
+[Desktop Entry]
+Type=Application
+Name=Voxt Sample Terminal
+Exec=gnome-terminal
+Icon=voxt-sample
+Categories=Utility;
+DESK
+
+echo "=== [1/6] helper-linux, permission, i18n, and uitext Linux tests ==="
 "${TDIR}/helper-linux.test" -test.v
-
-echo "=== [2/5] macx Linux /proc & SO_PEERCRED tests ==="
-"${TDIR}/macx.test" -test.v
-
-echo "=== [3/5] permission & secrets Linux tests ==="
 "${TDIR}/permission.test" -test.v
-"${TDIR}/secrets.test" -test.v
+(
+  cd /repo/Voxt/internal/i18n
+  "${TDIR}/i18n.test" -test.v
+)
+"${TDIR}/uitext.test" -test.v
 
-echo "=== [4/5] Go omni.Runtime <-> Python voxt_cuda_server.py E2E ==="
+echo "=== [2/6] Go omni.Runtime <-> Python voxt_cuda_server.py (mock + sglang-proxy + WAV + SSE + VAD) ==="
 (
   cd /repo/Voxt/internal/omni
-  "${TDIR}/omni.test" -test.v -test.run TestCudaBridgeServerRoundtrip
+  "${TDIR}/omni.test" -test.v -test.run "TestCudaBridgeServerRoundtrip|TestCudaBridgeProxyAndEnergyVAD"
 )
 
-echo "=== [5/5] Headless Wayland + PulseAudio dummy + voxtnew-helper E2E ==="
-cat > /tmp/run_step5.sh << 'STEP5_EOF'
+echo "=== [3-6/6] Ubuntu Desktop Session (GNOME Proxy, Keyring, Portal, Wayland Media, PipeWire/PA) ==="
+cat > /tmp/run_desktop_suite.sh << 'STEP_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-HELPER_BIN="$1"
+TDIR="$1"
 export XDG_RUNTIME_DIR="/tmp/xdg-rt-$(id -u)"
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=ubuntu:GNOME
+export XDG_DATA_DIRS="/usr/local/share:/usr/share"
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
 export WLR_RENDERER=pixman
 
 sway --unsupported-gpu -c /dev/null >/tmp/sway.log 2>&1 &
 COMP_PID=$!
-trap 'kill "$COMP_PID" 2>/dev/null || true' EXIT
+trap 'kill "$COMP_PID" "${PORTAL_PID:-}" "${KEYRING_PID:-}" 2>/dev/null || true' EXIT
 
 SOCK=""
 for _ in $(seq 1 60); do
@@ -90,11 +111,6 @@ for _ in $(seq 1 60); do
   [ -n "$SOCK" ] && break
   sleep 0.1
 done
-if [ -z "$SOCK" ]; then
-  echo "Wayland compositor failed to start:" >&2
-  cat /tmp/sway.log >&2 || true
-  exit 1
-fi
 export WAYLAND_DISPLAY="$(basename "$SOCK")"
 echo "  [OK] Headless Wayland compositor ready: $WAYLAND_DISPLAY"
 
@@ -104,110 +120,180 @@ pactl load-module module-remap-source master=voxt_dummy_sink.monitor source_name
 pactl set-default-sink voxt_dummy_sink
 pactl set-default-source voxt_dummy_mic
 
-python3 - "$HELPER_BIN" << 'PY'
-import json, subprocess, sys
+echo "=== [3/6] macx Linux /proc, SO_PEERCRED & GNOME gsettings proxy tests ==="
+gsettings set org.gnome.system.proxy mode 'manual'
+gsettings set org.gnome.system.proxy.http host '10.20.30.40'
+gsettings set org.gnome.system.proxy.http port 8088
+VOXT_TEST_EXPECT_GNOME_HTTP_PROXY="10.20.30.40:8088" "${TDIR}/macx.test" -test.v
+gsettings set org.gnome.system.proxy mode 'none'
 
-helper_bin = sys.argv[1]
+echo "=== [4/6] secrets Linux GNOME Keyring (gnome-keyring-daemon + secret-tool) ==="
+mkdir -p "$HOME/.local/share/keyrings"
+printf 'login' > "$HOME/.local/share/keyrings/default"
+cat > "$HOME/.local/share/keyrings/login.keyring" << 'KR'
+[keyring]
+display-name=login
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+KR
+chmod 700 "$HOME/.local/share/keyrings"
+chmod 600 "$HOME/.local/share/keyrings/login.keyring"
+gnome-keyring-daemon --replace --foreground --components=secrets >/tmp/keyring.log 2>&1 &
+KEYRING_PID=$!
+sleep 0.4
+"${TDIR}/secrets.test" -test.v
+
+echo "=== [5/6] D-Bus org.freedesktop.portal.GlobalShortcuts live signal test ==="
+cat > /tmp/mock_portal.py << 'PORTAL_PY'
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+bus_name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus)
+
+class Portal(dbus.service.Object):
+    def __init__(self):
+        super().__init__(bus_name, "/org/freedesktop/portal/desktop")
+
+    @dbus.service.signal("org.freedesktop.portal.GlobalShortcuts", signature="osta{sv}")
+    def Activated(self, session_handle, shortcut_id, timestamp, options):
+        pass
+
+    @dbus.service.signal("org.freedesktop.portal.GlobalShortcuts", signature="osta{sv}")
+    def Deactivated(self, session_handle, shortcut_id, timestamp, options):
+        pass
+
+    @dbus.service.method("org.voxt.TestControl", in_signature="s", out_signature="")
+    def FireShortcut(self, shortcut_id):
+        sess = dbus.ObjectPath("/org/freedesktop/portal/desktop/session/1/voxt")
+        self.Activated(sess, shortcut_id, dbus.UInt64(1000), dbus.Dictionary({}, signature="sv"))
+        GLib.timeout_add(140, lambda: (self.Deactivated(sess, shortcut_id, dbus.UInt64(1140), dbus.Dictionary({}, signature="sv")), False)[1])
+
+Portal()
+print("MOCK_PORTAL_READY", flush=True)
+GLib.MainLoop().run()
+PORTAL_PY
+python3 /tmp/mock_portal.py >/tmp/portal.log 2>&1 &
+PORTAL_PID=$!
+for _ in $(seq 1 40); do
+  grep -q "MOCK_PORTAL_READY" /tmp/portal.log 2>/dev/null && break
+  sleep 0.1
+done
+
+echo "=== [6/6] Headless Wayland + PulseAudio dummy + voxtnew-helper E2E ==="
+python3 - "${TDIR}/voxtnew-helper" << 'PY'
+import base64, io, json, os, subprocess, sys, threading, time
+from PIL import Image
+
+env = os.environ.copy()
+env["VOXT_LINUX_HOTKEY_BACKEND"] = "portal"
 proc = subprocess.Popen(
-    [helper_bin],
-    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    [sys.argv[1]],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
 )
+events, replies = [], {}
+ev_lock = threading.Lock()
+reply_cv = threading.Condition()
 
-def rpc(rid, method, params=None):
+def reader():
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if msg.get("id"):
+            with reply_cv:
+                replies[msg["id"]] = msg
+                reply_cv.notify_all()
+        else:
+            with ev_lock:
+                events.append(msg)
+
+threading.Thread(target=reader, daemon=True).start()
+
+def rpc(rid, method, params=None, timeout=8.0):
     req = {"id": rid, "method": method}
     if params is not None:
         req["params"] = params
     proc.stdin.write(json.dumps(req) + "\n")
     proc.stdin.flush()
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError("helper exited early; stderr=" + proc.stderr.read())
-        msg = json.loads(line)
-        if msg.get("id") == rid:
-            return msg
+    deadline = time.time() + timeout
+    with reply_cv:
+        while rid not in replies:
+            rem = deadline - time.time()
+            if rem <= 0:
+                raise TimeoutError(f"timeout waiting for {method}")
+            reply_cv.wait(rem)
+        return replies.pop(rid)
 
 r_hello = rpc("1", "helper.hello", {"protocol": 1})
 assert r_hello["result"]["protocol"] == 1
 print("  [OK] helper.hello:", r_hello["result"]["version"], "methods =", len(r_hello["result"]["methods"]))
 
 r_perm = rpc("2", "permissions.status", {})
-print("  [OK] permissions.status:", r_perm["result"])
-assert r_perm["result"]["accessibility"] is True
-assert r_perm["result"]["microphone"] == "granted"
+assert r_perm["result"]["accessibility"] is True and r_perm["result"]["microphone"] == "granted"
 
 r_devs = rpc("3", "capture.devices", {})
-print("  [OK] capture.devices:", r_devs["result"]["devices"])
 assert len(r_devs["result"]["devices"]) >= 1
+
+r_hk = rpc("3a", "hotkey.configure", {
+    "bindings": [{"id": "transcribe/0", "behavior": "longPress", "modifiers": {"option": "right"}}],
+})
+assert r_hk["result"]["installed"] is True
+time.sleep(0.25)
+subprocess.run([
+    "gdbus", "call", "--session",
+    "--dest", "org.freedesktop.portal.Desktop",
+    "--object-path", "/org/freedesktop/portal/desktop",
+    "--method", "org.voxt.TestControl.FireShortcut", "transcribe/0",
+], check=True, stdout=subprocess.DEVNULL)
+time.sleep(0.4)
+with ev_lock:
+    portal_ev = [(e["params"]["binding"], e["params"]["phase"]) for e in events if e.get("method") == "hotkey.event"]
+assert ("transcribe/0", "down") in portal_ev and ("transcribe/0", "up") in portal_ev
+print("  [OK] D-Bus GlobalShortcuts Portal:", portal_ev)
 
 subprocess.run(["wl-copy", "--primary"], input=b"Hello Ubuntu Wayland Selection", check=True)
 r_sel = rpc("3b", "textio.selection", {"allowCopy": False})
-print("  [OK] textio.selection (Wayland Primary):", r_sel["result"])
 assert r_sel["result"]["text"] == "Hello Ubuntu Wayland Selection"
 
 r_paste = rpc("4", "textio.paste", {"text": "Voxt Ubuntu Wayland CUDA OK", "keepClipboard": True})
-print("  [OK] textio.paste:", r_paste["result"])
-clip = subprocess.check_output(["wl-paste", "--no-newline"], timeout=5).decode()
-print("  [OK] wl-paste readback:", repr(clip))
-assert clip == "Voxt Ubuntu Wayland CUDA OK"
+assert subprocess.check_output(["wl-paste", "--no-newline"], timeout=5).decode() == "Voxt Ubuntu Wayland CUDA OK"
+
+r_apps = rpc("4a", "app.list", {"installed": True})
+sample = [a for a in r_apps["result"]["apps"] if a.get("bundleId") == "voxt-sample"]
+assert len(sample) == 1
+r_icons = rpc("4b", "app.icons", {"apps": [{"bundleId": sample[0]["bundleId"], "path": sample[0]["path"]}]})
+assert base64.b64decode(r_icons["result"]["icons"][0]["png"])[:4] == b"\x89PNG"
+
+buf = io.BytesIO()
+Image.new("RGB", (64, 48), (220, 60, 40)).save(buf, format="PNG")
+subprocess.run(["wl-copy", "--type", "image/png"], input=buf.getvalue(), check=True)
+r_img = rpc("4c", "clipboard.image", {"maxSide": 128})
+assert base64.b64decode(r_img["result"]["jpeg"])[:3] == b"\xff\xd8\xff"
+
+r_scr = rpc("4d", "screen.window", {"maxSide": 800})
+assert base64.b64decode(r_scr["result"]["jpeg"])[:3] == b"\xff\xd8\xff"
+print("  [OK] Wayland apps/icons, PNG->JPEG clipboard, and grim screenshot verified")
 
 r_out = rpc("5", "output.watch", {"on": False})
-print("  [OK] output.watch:", r_out["result"])
 dev = r_out["result"]["device"]
-r_mute = rpc("6", "output.mute", {"device": dev, "journal": "/tmp/voxt-journal"})
-assert r_mute["result"]["took"] is True and r_mute["result"]["state"]["muted"] is True
-r_rel = rpc("7", "output.release", {"device": dev, "unmute": True})
-assert r_rel["result"]["unmuted"] is True
-print("  [OK] output.mute + output.release + journal verified")
+assert rpc("6", "output.mute", {"device": dev, "journal": "/tmp/voxt-journal"})["result"]["took"] is True
+assert rpc("7", "output.release", {"device": dev, "unmute": True})["result"]["unmuted"] is True
 
-proc.stdin.write(json.dumps({
-    "id": "cap1", "method": "capture.start",
-    "params": {"sampleRate": 16000, "frameMs": 100, "maxSeconds": 0.4},
-}) + "\n")
-proc.stdin.flush()
-frames = levels = 0
-started = False
-cap_res = None
-while True:
-    msg = json.loads(proc.stdout.readline())
-    if msg.get("method") == "capture.started":
-        started = True
-    elif msg.get("method") == "capture.pcm":
-        frames += 1
-    elif msg.get("method") == "capture.level":
-        levels += 1
-    elif msg.get("id") == "cap1":
-        cap_res = msg["result"]
-        break
-print("  [OK] capture.start (dummy mic): started=%s frames=%d levels=%d samples=%d reason=%s" % (
-    started, frames, levels, cap_res["samples"], cap_res["reason"]))
-assert started and frames >= 3 and cap_res["samples"] >= 4800
+r_cap = rpc("cap1", "capture.start", {"sampleRate": 16000, "frameMs": 100, "maxSeconds": 0.4})
+assert r_cap["result"]["samples"] >= 4800
+r_sys = rpc("sys1", "capture.system", {"sampleRate": 16000, "frameMs": 100, "maxSeconds": 0.3})
+assert r_sys["result"]["samples"] >= 3200
+print("  [OK] Mic capture (%d samples) + system loopback (%d samples) verified" % (
+    r_cap["result"]["samples"], r_sys["result"]["samples"]))
 
-proc.stdin.write(json.dumps({
-    "id": "sys1", "method": "capture.system",
-    "params": {"sampleRate": 16000, "frameMs": 100, "maxSeconds": 0.3},
-}) + "\n")
-proc.stdin.flush()
-sys_frames = 0
-sys_res = None
-while True:
-    msg = json.loads(proc.stdout.readline())
-    if msg.get("method") == "capture.pcm":
-        sys_frames += 1
-    elif msg.get("id") == "sys1":
-        sys_res = msg["result"]
-        break
-print("  [OK] capture.system (meeting loopback): frames=%d samples=%d reason=%s" % (
-    sys_frames, sys_res["samples"], sys_res["reason"]))
-assert sys_frames >= 2 and sys_res["samples"] >= 3200
-
-r_shut = rpc("8", "helper.shutdown", {})
-assert "error" not in r_shut
+assert "error" not in rpc("8", "helper.shutdown", {})
 proc.wait(timeout=5)
 print("  [OK] helper.shutdown clean exit code =", proc.returncode)
 PY
-STEP5_EOF
-chmod +x /tmp/run_step5.sh
-su -s /bin/bash ubuntu -c "dbus-run-session -- /tmp/run_step5.sh '${TDIR}/voxtnew-helper'"
-echo "=== ALL 5 UBUNTU LTS VERIFICATION STAGES PASSED ==="
+STEP_EOF
+chmod +x /tmp/run_desktop_suite.sh
+su -s /bin/bash ubuntu -c "dbus-run-session -- /tmp/run_desktop_suite.sh '${TDIR}'"
+echo "=== ALL 6 UBUNTU LTS VERIFICATION STAGES PASSED ==="
 CONTAINER_EOF

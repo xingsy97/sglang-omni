@@ -224,9 +224,9 @@ func (a *app) openWindow() {
 		Content:        shellContent(a.view),
 		Hidden:         hidden,
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		// Keep the window controls above the page so its header can use
-		// the full width (fcranzhou's #43).
+		// the full width (fcranzhou's #43), and hide the redundant top menu bar.
 		opts.TitleBarStyle = mygo.TitleBarDefault
 		opts.TitleBarHeight = 0
 		opts.AutoHideMenuBar = true

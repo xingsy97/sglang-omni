@@ -34,7 +34,7 @@ func TestEnglishIsIdentity(t *testing.T) {
 	}
 	platformWant := "macOS"
 	pluralWant := "1 Mac"
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		platformWant = "Windows"
 		pluralWant = "1 PC"
 	}

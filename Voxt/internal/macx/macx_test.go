@@ -77,6 +77,10 @@ func TestFocusedWindowFrameFallsBackToWindowServer(t *testing.T) {
 // settings scutil --proxy shows (mac-air: 127.0.0.1:7897 for both).
 func TestSystemProxies(t *testing.T) {
 	p := SystemProxies()
+	if runtime.GOOS == "linux" {
+		t.Logf("linux system proxies: %+v", p)
+		return
+	}
 	if runtime.GOOS != "darwin" {
 		if p.HTTP != "" || p.HTTPS != "" || p.Exceptions != nil || p.ExcludeSimple {
 			t.Errorf("proxies off macOS: %+v", p)

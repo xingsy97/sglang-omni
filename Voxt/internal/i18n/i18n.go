@@ -192,9 +192,10 @@ func T(msg string, args ...any) string {
 }
 
 // Platform translates the Windows source on Windows and the macOS source
-// elsewhere. Both sources must be literals, so key parity checks both.
+// Platform translates the non-macOS source on Windows/Linux and the macOS
+// source on Darwin. Both sources must be literals, so key parity checks both.
 func Platform(mac, windows string, args ...any) string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		return T(windows, args...)
 	}
 	return T(mac, args...)
@@ -223,7 +224,7 @@ func N(n int, one, other string, args ...any) string {
 // PlatformFor is Platform with an explicit translator (view-state
 // builders: no global locale reads).
 func PlatformFor(translator *Translator, mac, windows string, args ...any) string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		return translator.T(windows, args...)
 	}
 	return translator.T(mac, args...)
@@ -231,7 +232,7 @@ func PlatformFor(translator *Translator, mac, windows string, args ...any) strin
 
 // PlatformNFor is PlatformN with an explicit translator.
 func PlatformNFor(translator *Translator, n int, macOne, macOther, windowsOne, windowsOther string, args ...any) string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		return translator.N(n, windowsOne, windowsOther, args...)
 	}
 	return translator.N(n, macOne, macOther, args...)
@@ -239,7 +240,7 @@ func PlatformNFor(translator *Translator, n int, macOne, macOther, windowsOne, w
 
 // PlatformN is N with platform-specific singular and plural sources.
 func PlatformN(n int, macOne, macOther, windowsOne, windowsOther string, args ...any) string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "darwin" {
 		return N(n, windowsOne, windowsOther, args...)
 	}
 	return N(n, macOne, macOther, args...)
