@@ -452,8 +452,14 @@ func TestHTTPAPISettingsUIAndHotReload(t *testing.T) {
 	openPrivacy(t, a, tt)
 	tt.Scroll(float32(windowWidth)*0.6, 900, 0, 10000)
 	frames(tt)
-	if !has(tt, "Enable HTTP API") || !has(tt, "Listen address") || !has(tt, "API token") {
+	if !has(tt, "Enable HTTP API") || !has(tt, "Listen address") || !has(tt, "API token") || !has(tt, "Copy agent prompt") {
 		t.Fatalf("HTTP API section missing from Privacy settings: %q", firstTexts(tt))
+	}
+
+	var copied string
+	a.copyText = func(text string) error {
+		copied = text
+		return nil
 	}
 
 	// Configure ephemeral loopback port, generate a token, and turn HTTP API ON live.
@@ -466,6 +472,22 @@ func TestHTTPAPISettingsUIAndHotReload(t *testing.T) {
 	a.setHTTPAPIEnabled(true)
 	if !a.httpAPI.running || a.httpAPI.addr == "" {
 		t.Fatalf("expected HTTP API running after enabling, err=%q", a.httpAPI.lastErr)
+	}
+
+	// Copy agent prompt should produce a self-contained prompt with the active URL and token.
+	a.copyHTTPAPIAgentPrompt()
+	for _, want := range []string{
+		"http://" + a.httpAPI.addr,
+		"Authorization: Bearer " + tok,
+		"POST /v1/audio/transcriptions",
+		"POST /v1/transcribe",
+		"POST /v1/translate",
+		"POST /v1/rewrite",
+		"from openai import OpenAI",
+	} {
+		if !strings.Contains(copied, want) {
+			t.Fatalf("copied agent prompt missing %q:\n%s", want, copied)
+		}
 	}
 
 	// Live HTTP endpoint immediately enforces the generated token.

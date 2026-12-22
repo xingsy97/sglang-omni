@@ -15,15 +15,18 @@ type httpAPIActions interface {
 	generateHTTPAPIToken()
 	copyHTTPAPIToken()
 	copyHTTPAPICurl()
+	copyHTTPAPIAgentPrompt()
 }
 
 func (a *app) httpAPIModel() httpAPIViewState {
 	return buildHTTPAPIViewState(i18n.CurrentTranslator(), httpAPIStateInput{
-		Pref:        a.prefs.Privacy.HTTPAPI,
-		Running:     a.httpAPI.running,
-		Addr:        a.httpAPI.addr,
-		LastErr:     a.httpAPI.lastErr,
-		EnvOverride: a.httpAPI.envOverride,
+		Pref:          a.prefs.Privacy.HTTPAPI,
+		Running:       a.httpAPI.running,
+		Addr:          a.httpAPI.addr,
+		ActiveToken:   a.httpAPI.token,
+		HistoryAccess: a.prefs.Privacy.HistoryAccess,
+		LastErr:       a.httpAPI.lastErr,
+		EnvOverride:   a.httpAPI.envOverride,
 	})
 }
 
@@ -117,4 +120,12 @@ func (a *app) copyHTTPAPICurl() {
 		return
 	}
 	a.copyHistoryText(st.CurlExample)
+}
+
+func (a *app) copyHTTPAPIAgentPrompt() {
+	st := a.httpAPIModel()
+	if st.AgentPrompt == "" {
+		return
+	}
+	a.copyHistoryText(st.AgentPrompt)
 }

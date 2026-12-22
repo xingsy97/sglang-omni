@@ -32,6 +32,7 @@ type httpAPIState struct {
 	httpAPI struct {
 		ln          net.Listener
 		addr        string
+		token       string
 		running     bool
 		lastErr     string
 		envOverride bool
@@ -138,6 +139,7 @@ func (a *app) startHTTPAPI(cfg httpapi.Config) (string, error) {
 	}()
 	a.httpAPI.ln = ln
 	a.httpAPI.addr = ln.Addr().String()
+	a.httpAPI.token = strings.TrimSpace(cfg.Token)
 	a.httpAPI.running = true
 	a.httpAPI.lastErr = ""
 	a.httpAPI.stop = cancel
@@ -167,6 +169,7 @@ func (a *app) closeHTTPAPI() {
 	}
 	a.httpAPI.ln = nil
 	a.httpAPI.addr = ""
+	a.httpAPI.token = ""
 	a.httpAPI.running = false
 }
 

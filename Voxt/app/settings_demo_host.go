@@ -222,6 +222,9 @@ func (host *meetingDemoHost) saveHTTPAPIConfig(listenAddr, token string) {
 func (host *meetingDemoHost) generateHTTPAPIToken() { host.record("generateHTTPAPIToken") }
 func (host *meetingDemoHost) copyHTTPAPIToken()     { host.record("copyHTTPAPIToken") }
 func (host *meetingDemoHost) copyHTTPAPICurl()      { host.record("copyHTTPAPICurl") }
+func (host *meetingDemoHost) copyHTTPAPIAgentPrompt() {
+	host.record("copyHTTPAPIAgentPrompt")
+}
 
 func (host *meetingDemoHost) openStorageFolder(directory string) {
 	host.record("openStorageFolder %s", directory)

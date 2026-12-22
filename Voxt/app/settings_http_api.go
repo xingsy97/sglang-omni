@@ -66,4 +66,10 @@ func httpAPISection(c *ui.Context, state *httpAPIViewState, actions httpAPIActio
 			}
 		}
 	})
+
+	settingRow(c, "priv-http-agent-prompt", i18n.T("Coding agent prompt"), i18n.T("Copy a ready-to-paste prompt so your coding agent knows how to call this HTTP API with your current address and token."), func() {
+		if ghostButton(c.Key("priv-http-copy-prompt"), i18n.T("Copy agent prompt")).Disabled(state.AgentPrompt == "").Clicked() {
+			actions.copyHTTPAPIAgentPrompt()
+		}
+	})
 }
