@@ -58,6 +58,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "settings" {
 		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// `Voxt serve` runs Voxt's opt-in HTTP API headlessly (no window, no helper).
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		os.Exit(runServeCLI(os.Args[2:]))
+	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
 	mygo.App.SetLanguages(i18n.Supported()...)
@@ -171,6 +175,7 @@ func main() {
 		a.openHistoryAccess()    // history_access.go: the socket, when the setting is on
 		a.openTranscribeSocket() // transcribe_socket.go: `Voxt transcribe`
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
+		a.openHTTPAPI()          // http_api.go: opt-in HTTP API, when configured
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
 		// Resume a saved sync only in builds where the user can stop it.
