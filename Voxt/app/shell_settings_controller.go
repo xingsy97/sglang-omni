@@ -187,6 +187,9 @@ func (a *app) loadSettingsForm() {
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
 	a.histAccessUI.historyAccess, a.histAccessUI.historySelection = s.Privacy.HistoryAccess, s.Privacy.HistorySelection
+	f.httpAPIEnabled = s.Privacy.HTTPAPI.Enabled
+	f.httpAPIListen = s.Privacy.HTTPAPI.ListenOrDefault()
+	f.httpAPIToken = s.Privacy.HTTPAPI.Token
 	f.skipSilence = !s.Audio.VAD.Off
 	f.liveResult = s.Audio.LiveResult
 	f.cleanSound = !s.Audio.Clean.Off

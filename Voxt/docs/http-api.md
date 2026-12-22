@@ -8,7 +8,16 @@ By default the HTTP server is **off**. It starts only when you explicitly pass `
 
 ## Running the Server
 
-### 1. Headless CLI mode (`Voxt serve`)
+### 1. Inside the Voxt App (Recommended)
+
+Open **Settings → Privacy → HTTP API** (设置 → 隐私 → HTTP API):
+
+1. Toggle **Enable HTTP API** (`Allow network calls`) on.
+2. Set **Listen address** (default `127.0.0.1:18765` for local-only, or `0.0.0.0:18765` for LAN / Tailscale).
+3. Enter an **API token** or click **Generate** to create a random `voxt_...` token (required for non-loopback addresses).
+4. Click **Apply** — the server starts/restarts live with no app relaunch required, and your settings are saved in Voxt's SQLite database so the HTTP API starts automatically on future launches.
+
+### 2. Headless CLI mode (`Voxt serve`)
 
 Ideal for Linux servers, WSL/Docker/GPU workstations, or background automation without opening a GUI window:
 
@@ -30,7 +39,7 @@ Optional flags:
 | `--allow-unauth` | `VOXTNEW_HTTP_ALLOW_UNAUTH` | `false` | Explicitly allow binding to a non-loopback interface without `--token` (unsafe on untrusted networks) |
 | `--data-dir` | `VOXTNEW_DATA_DIR` | Voxt data dir | Isolated SQLite DB + settings + models directory |
 
-### 2. Alongside the GUI app
+### 3. Command-line / environment override alongside the GUI app
 
 Pass the flags or environment variables when launching Voxt:
 

@@ -21,6 +21,9 @@ type settingsPrivacyLocalUI struct {
 	sendClipboard              bool
 	sendClipboardWithSelection bool
 	clearHistoryAsk            bool
+	httpAPIEnabled             bool
+	httpAPIListen              string
+	httpAPIToken               string
 }
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {
@@ -84,6 +87,7 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 	})
 
 	historyAccessSection(c, &state.HistoryAccess, actions, historyLocal) // history_access.go
+	httpAPISection(c, &state.HTTPAPI, actions, local)                    // settings_http_api.go
 
 	sectionTitle(c, i18n.T("Logs"))
 	settingRow(c, "priv-log-text", i18n.T("Write text to the log"), i18n.T("When off, the log has no text, only lengths and timings. Turn it on only to report a problem."), func() {

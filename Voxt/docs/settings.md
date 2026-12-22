@@ -158,6 +158,10 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | Text and a copied image together |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | | Also include the text you selected |
+| `privacy.httpApi.enabled` | bool | `false` | | Enable HTTP API ([http-api.md](http-api.md)) |
+| `privacy.httpApi.listenAddr` | string | `""` (`127.0.0.1:18765`) | `host:port` | Listen address |
+| `privacy.httpApi.token` | string | `""` | required for non-loopback addresses | API token |
+| `privacy.httpApi.corsOrigin` | string | `""` | origin or `*` | Optional `Access-Control-Allow-Origin` header (not shown on the page; also settable via `VOXTNEW_HTTP_CORS_ORIGIN`) |
 
 ### History (History → History settings)
 

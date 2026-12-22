@@ -127,6 +127,8 @@ type Privacy struct {
 	// with selected text too; off unless the user turns it on, in fresh
 	// installs and in documents migrated from before version 5 alike.
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
+	// HTTPAPI configures the opt-in built-in HTTP API server; off by default.
+	HTTPAPI HTTPAPI `json:"httpApi,omitzero"`
 }
 
 // Audio: the microphone and the sounds around a recording.

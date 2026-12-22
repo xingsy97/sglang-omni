@@ -27,6 +27,7 @@ type settingsAppearanceActions interface {
 
 type settingsPrivacyActions interface {
 	historyAccessActions
+	httpAPIActions
 	setSendWindow(on bool)
 	setSendClipboardImage(on bool)
 	setSendClipboardImageWithSelection(on bool)

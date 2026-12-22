@@ -213,6 +213,15 @@ func (host *meetingDemoHost) setKeepAudio(on bool)   { host.record("setKeepAudio
 func (host *meetingDemoHost) showHistorySettings()   { host.record("showHistorySettings") }
 func (host *meetingDemoHost) clearHistory()          { host.record("clearHistory") }
 func (host *meetingDemoHost) setLogText(on bool)     { host.record("setLogText %t", on) }
+func (host *meetingDemoHost) setHTTPAPIEnabled(on bool) {
+	host.record("setHTTPAPIEnabled %t", on)
+}
+func (host *meetingDemoHost) saveHTTPAPIConfig(listenAddr, token string) {
+	host.record("saveHTTPAPIConfig %s", listenAddr)
+}
+func (host *meetingDemoHost) generateHTTPAPIToken() { host.record("generateHTTPAPIToken") }
+func (host *meetingDemoHost) copyHTTPAPIToken()     { host.record("copyHTTPAPIToken") }
+func (host *meetingDemoHost) copyHTTPAPICurl()      { host.record("copyHTTPAPICurl") }
 
 func (host *meetingDemoHost) openStorageFolder(directory string) {
 	host.record("openStorageFolder %s", directory)

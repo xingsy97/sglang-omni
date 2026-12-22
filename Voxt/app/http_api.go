@@ -30,10 +30,13 @@ const httpAPISource = "httpapi"
 
 type httpAPIState struct {
 	httpAPI struct {
-		ln   net.Listener
-		addr string
-		stop context.CancelFunc
-		done chan struct{}
+		ln          net.Listener
+		addr        string
+		running     bool
+		lastErr     string
+		envOverride bool
+		stop        context.CancelFunc
+		done        chan struct{}
 	}
 }
 
@@ -73,16 +76,46 @@ func httpAPIConfigFromEnvAndArgs(args []string) (httpapi.Config, bool) {
 	return cfg, cfg.ListenAddr != ""
 }
 
-// openHTTPAPI starts the opt-in HTTP API when configured by env or flags.
+// openHTTPAPI starts the opt-in HTTP API from CLI flags / environment variables
+// (highest priority) or from saved Settings → Privacy → HTTP API preferences.
 func (a *app) openHTTPAPI() {
-	cfg, enabled := httpAPIConfigFromEnvAndArgs(os.Args[1:])
-	if !enabled {
+	if cfg, enabled := httpAPIConfigFromEnvAndArgs(os.Args[1:]); enabled {
+		a.httpAPI.envOverride = true
+		if _, err := a.startHTTPAPI(cfg); err != nil {
+			a.httpAPI.lastErr = err.Error()
+			log.Printf("http api: %v", err)
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: httpAPISource, Message: err.Error()})
+		}
 		return
 	}
+	a.reconcileHTTPAPI()
+}
+
+// reconcileHTTPAPI applies the saved Privacy.HTTPAPI preference live: stops any
+// running listener and starts a new one when Enabled is true.
+func (a *app) reconcileHTTPAPI() error {
+	if a.httpAPI.envOverride {
+		return nil
+	}
+	a.closeHTTPAPI()
+	pref := a.prefs.Privacy.HTTPAPI
+	if !pref.Enabled {
+		a.httpAPI.lastErr = ""
+		return nil
+	}
+	cfg := httpapi.Config{
+		ListenAddr: strings.TrimSpace(pref.ListenOrDefault()),
+		Token:      strings.TrimSpace(pref.Token),
+		CORSOrigin: strings.TrimSpace(pref.CORSOrigin),
+	}
 	if _, err := a.startHTTPAPI(cfg); err != nil {
+		a.httpAPI.lastErr = err.Error()
 		log.Printf("http api: %v", err)
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: httpAPISource, Message: err.Error()})
+		return err
 	}
+	a.httpAPI.lastErr = ""
+	return nil
 }
 
 // startHTTPAPI validates cfg, binds the TCP listener, and serves until closed.
@@ -105,6 +138,8 @@ func (a *app) startHTTPAPI(cfg httpapi.Config) (string, error) {
 	}()
 	a.httpAPI.ln = ln
 	a.httpAPI.addr = ln.Addr().String()
+	a.httpAPI.running = true
+	a.httpAPI.lastErr = ""
 	a.httpAPI.stop = cancel
 	a.httpAPI.done = done
 	msg := fmt.Sprintf("HTTP API listening on http://%s (auth=%v)", a.httpAPI.addr, cfg.Token != "")
@@ -131,6 +166,8 @@ func (a *app) closeHTTPAPI() {
 		}
 	}
 	a.httpAPI.ln = nil
+	a.httpAPI.addr = ""
+	a.httpAPI.running = false
 }
 
 func (a *app) httpHandlers() httpapi.Handlers {

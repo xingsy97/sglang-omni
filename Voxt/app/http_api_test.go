@@ -439,3 +439,69 @@ func TestServeCLILifecycle(t *testing.T) {
 		t.Fatal("serveCLI did not shut down in time")
 	}
 }
+
+func TestHTTPAPISettingsUIAndHotReload(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	defer a.closeHTTPAPI()
+
+	if a.settings.Get().Privacy.HTTPAPI.Enabled {
+		t.Fatal("HTTP API should be off by default")
+	}
+
+	// Open Settings -> Privacy and verify HTTP API controls render.
+	openPrivacy(t, a, tt)
+	tt.Scroll(float32(windowWidth)*0.6, 900, 0, 10000)
+	frames(tt)
+	if !has(tt, "Enable HTTP API") || !has(tt, "Listen address") || !has(tt, "API token") {
+		t.Fatalf("HTTP API section missing from Privacy settings: %q", firstTexts(tt))
+	}
+
+	// Configure ephemeral loopback port, generate a token, and turn HTTP API ON live.
+	a.saveHTTPAPIConfig("127.0.0.1:0", "")
+	a.generateHTTPAPIToken()
+	tok := a.settings.Get().Privacy.HTTPAPI.Token
+	if !strings.HasPrefix(tok, "voxt_") || len(tok) < 20 {
+		t.Fatalf("unexpected generated token: %q", tok)
+	}
+	a.setHTTPAPIEnabled(true)
+	if !a.httpAPI.running || a.httpAPI.addr == "" {
+		t.Fatalf("expected HTTP API running after enabling, err=%q", a.httpAPI.lastErr)
+	}
+
+	// Live HTTP endpoint immediately enforces the generated token.
+	resp, _ := getHTTP(t, "http://"+a.httpAPI.addr+"/v1/status", "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d, want 401", resp.StatusCode)
+	}
+	resp, _ = getHTTP(t, "http://"+a.httpAPI.addr+"/v1/status", tok)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth status = %d, want 200", resp.StatusCode)
+	}
+
+	// Non-loopback without token reports an inline error cleanly and stops server.
+	a.saveHTTPAPIConfig("0.0.0.0:18765", "")
+	if a.httpAPI.running || a.httpAPI.lastErr == "" {
+		t.Fatalf("expected non-loopback without token to fail, running=%v err=%q", a.httpAPI.running, a.httpAPI.lastErr)
+	}
+
+	// Re-apply valid loopback + token, then simulate app restart via openHTTPAPI().
+	a.saveHTTPAPIConfig("127.0.0.1:0", "persisted-secret")
+	if !a.httpAPI.running {
+		t.Fatalf("expected HTTP API running again, err=%q", a.httpAPI.lastErr)
+	}
+	a.closeHTTPAPI()
+	a.openHTTPAPI()
+	if !a.httpAPI.running || a.httpAPI.addr == "" {
+		t.Fatalf("expected openHTTPAPI to auto-start from persisted settings, err=%q", a.httpAPI.lastErr)
+	}
+	resp, _ = getHTTP(t, "http://"+a.httpAPI.addr+"/v1/status", "persisted-secret")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("restarted server auth status = %d, want 200", resp.StatusCode)
+	}
+
+	// Turn HTTP API OFF live and confirm listener stops cleanly.
+	a.setHTTPAPIEnabled(false)
+	if a.httpAPI.running || a.settings.Get().Privacy.HTTPAPI.Enabled {
+		t.Fatalf("expected HTTP API stopped and persisted false")
+	}
+}
