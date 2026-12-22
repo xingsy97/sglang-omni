@@ -24,6 +24,7 @@ type settingsPrivacyLocalUI struct {
 	httpAPIEnabled             bool
 	httpAPIListen              string
 	httpAPIToken               string
+	httpAPILogOpen             bool
 }
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {

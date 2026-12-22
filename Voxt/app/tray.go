@@ -188,6 +188,9 @@ func (a *app) trayToolTip() string {
 	if a.sess.State.Live() {
 		return i18n.T("Transcribing")
 	}
+	if inFlight, _ := a.httpAPIAuditSnapshot(); inFlight > 0 {
+		return i18n.T("Handling HTTP API request")
+	}
 	return "Voxt"
 }
 
@@ -257,11 +260,34 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		&mygo.MenuItem{Label: i18n.T("Open Voxt"), Click: act(a.showMainWindow)},
 		&mygo.MenuItem{Label: i18n.T("Settings…"), Click: act(func() { a.showMainWindow(); a.navigate("/settings") })},
 	)
+	if httpItem := a.httpAPITrayItem(act); httpItem != nil {
+		items = append(items, httpItem)
+	}
 	items = append(items, a.updateMenuItems(act)...) // updates.go
 	return append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{Label: i18n.T("Quit Voxt"), Click: act(func() { a.quitting = true; mygo.App.Quit() })},
 	)
+}
+
+func (a *app) httpAPITrayItem(act func(func()) func(*mygo.MenuItem, *mygo.Window)) *mygo.MenuItem {
+	if !a.httpAPI.running {
+		return nil
+	}
+	inFlight, requests := a.httpAPIAuditSnapshot()
+	label := i18n.T("HTTP API: %s", a.httpAPI.addr)
+	if inFlight > 0 {
+		label = i18n.T("HTTP API: handling request (%s)", a.httpAPI.addr)
+	} else if n := len(requests); n > 0 {
+		label = i18n.T("HTTP API: %s (%s)", a.httpAPI.addr, i18n.N(n, "%d request", "%d requests", n))
+	}
+	return &mygo.MenuItem{
+		Label: label,
+		Click: act(func() {
+			a.showMainWindow()
+			a.navigate("/settings/privacy")
+		}),
+	}
 }
 
 // trayMicrophones are the Microphone submenu's items: the inputs the

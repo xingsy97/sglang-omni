@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -16,9 +17,11 @@ type httpAPIActions interface {
 	copyHTTPAPIToken()
 	copyHTTPAPICurl()
 	copyHTTPAPIAgentPrompt()
+	clearHTTPAPIRequests()
 }
 
-func (a *app) httpAPIModel() httpAPIViewState {
+func (a *app) httpAPIModel(now time.Time) httpAPIViewState {
+	inFlight, requests := a.httpAPIAuditSnapshot()
 	return buildHTTPAPIViewState(i18n.CurrentTranslator(), httpAPIStateInput{
 		Pref:          a.prefs.Privacy.HTTPAPI,
 		Running:       a.httpAPI.running,
@@ -27,6 +30,9 @@ func (a *app) httpAPIModel() httpAPIViewState {
 		HistoryAccess: a.prefs.Privacy.HistoryAccess,
 		LastErr:       a.httpAPI.lastErr,
 		EnvOverride:   a.httpAPI.envOverride,
+		InFlight:      inFlight,
+		Requests:      requests,
+		Now:           now,
 	})
 }
 
@@ -115,7 +121,7 @@ func (a *app) copyHTTPAPIToken() {
 }
 
 func (a *app) copyHTTPAPICurl() {
-	st := a.httpAPIModel()
+	st := a.httpAPIModel(time.Now())
 	if st.CurlExample == "" {
 		return
 	}
@@ -123,7 +129,7 @@ func (a *app) copyHTTPAPICurl() {
 }
 
 func (a *app) copyHTTPAPIAgentPrompt() {
-	st := a.httpAPIModel()
+	st := a.httpAPIModel(time.Now())
 	if st.AgentPrompt == "" {
 		return
 	}

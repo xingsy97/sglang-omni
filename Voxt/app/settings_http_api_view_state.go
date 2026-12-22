@@ -3,21 +3,27 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/httpapi"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type httpAPIViewState struct {
-	Enabled     bool   `json:"enabled,omitempty"`
-	Running     bool   `json:"running,omitempty"`
-	EnvOverride bool   `json:"env_override,omitempty"`
-	Addr        string `json:"addr,omitempty"`
-	DefaultAddr string `json:"default_addr,omitempty"`
-	StatusText  string `json:"status_text,omitempty"`
-	ErrorText   string `json:"error_text,omitempty"`
-	CurlExample string `json:"curl_example,omitempty"`
-	AgentPrompt string `json:"agent_prompt,omitempty"`
+	Enabled         bool     `json:"enabled,omitempty"`
+	Running         bool     `json:"running,omitempty"`
+	EnvOverride     bool     `json:"env_override,omitempty"`
+	Addr            string   `json:"addr,omitempty"`
+	DefaultAddr     string   `json:"default_addr,omitempty"`
+	StatusText      string   `json:"status_text,omitempty"`
+	ErrorText       string   `json:"error_text,omitempty"`
+	CurlExample     string   `json:"curl_example,omitempty"`
+	AgentPrompt     string   `json:"agent_prompt,omitempty"`
+	InFlight        int      `json:"in_flight,omitempty"`
+	ShowLastRequest bool     `json:"show_last_request,omitempty"`
+	LastRequest     string   `json:"last_request,omitempty"`
+	RequestLines    []string `json:"request_lines,omitempty"`
 }
 
 type httpAPIStateInput struct {
@@ -28,16 +34,26 @@ type httpAPIStateInput struct {
 	HistoryAccess bool
 	LastErr       string
 	EnvOverride   bool
+	InFlight      int
+	Requests      []httpapi.RequestEvent
+	Now           time.Time
 }
 
 func buildHTTPAPIViewState(translator *i18n.Translator, input httpAPIStateInput) httpAPIViewState {
+	now := input.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	st := httpAPIViewState{
-		Enabled:     input.Pref.Enabled,
-		Running:     input.Running,
-		EnvOverride: input.EnvOverride,
-		Addr:        input.Addr,
-		DefaultAddr: settings.DefaultHTTPAPIListen,
-		ErrorText:   strings.TrimSpace(input.LastErr),
+		Enabled:         input.Pref.Enabled,
+		Running:         input.Running,
+		EnvOverride:     input.EnvOverride,
+		Addr:            input.Addr,
+		DefaultAddr:     settings.DefaultHTTPAPIListen,
+		ErrorText:       strings.TrimSpace(input.LastErr),
+		InFlight:        input.InFlight,
+		ShowLastRequest: input.Running || len(input.Requests) > 0,
+		LastRequest:     translator.T("No requests yet"),
 	}
 	switch {
 	case input.EnvOverride && input.Running:
@@ -61,7 +77,42 @@ func buildHTTPAPIViewState(translator *i18n.Translator, input httpAPIStateInput)
 		promptAddr = input.Pref.ListenOrDefault()
 	}
 	st.AgentPrompt = buildHTTPAPIAgentPrompt(promptAddr, token, input.Running, input.HistoryAccess)
+
+	for _, ev := range input.Requests {
+		st.RequestLines = append(st.RequestLines, httpAPIRequestLineFor(translator, ev, now))
+	}
+	if input.InFlight > 0 {
+		st.LastRequest = translator.N(input.InFlight, "Handling %d request…", "Handling %d requests…", input.InFlight)
+	} else if len(st.RequestLines) > 0 {
+		st.LastRequest = st.RequestLines[0]
+	}
 	return st
+}
+
+func httpAPIRequestLineFor(translator *i18n.Translator, ev httpapi.RequestEvent, now time.Time) string {
+	status := fmt.Sprintf("%d", ev.Status)
+	if ev.AuthFailed {
+		status = translator.T("%d (blocked)", ev.Status)
+	}
+	who := strings.TrimSpace(ev.RemoteIP)
+	if client := strings.TrimSpace(ev.Client); client != "" {
+		if who != "" {
+			who = fmt.Sprintf("%s (%s)", client, who)
+		} else {
+			who = client
+		}
+	}
+	if who == "" {
+		who = translator.T("Unknown client")
+	}
+	parts := []string{
+		translator.DateTimeAt(ev.At, now),
+		strings.TrimSpace(ev.Method + " " + ev.Path),
+		status,
+		fmt.Sprintf("%d ms", ev.DurationMS),
+		who,
+	}
+	return strings.Join(parts, " · ")
 }
 
 func httpAPIClientHost(addr string) (clientHost string, isWildcard bool) {

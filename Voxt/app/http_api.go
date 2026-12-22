@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -30,14 +31,18 @@ const httpAPISource = "httpapi"
 
 type httpAPIState struct {
 	httpAPI struct {
-		ln          net.Listener
-		addr        string
-		token       string
-		running     bool
-		lastErr     string
-		envOverride bool
-		stop        context.CancelFunc
-		done        chan struct{}
+		ln           net.Listener
+		addr         string
+		token        string
+		running      bool
+		lastErr      string
+		envOverride  bool
+		inFlight     int
+		requests     []httpapi.RequestEvent
+		auditMu      sync.Mutex
+		lastAuthWarn map[string]time.Time
+		stop         context.CancelFunc
+		done         chan struct{}
 	}
 }
 
@@ -80,6 +85,7 @@ func httpAPIConfigFromEnvAndArgs(args []string) (httpapi.Config, bool) {
 // openHTTPAPI starts the opt-in HTTP API from CLI flags / environment variables
 // (highest priority) or from saved Settings → Privacy → HTTP API preferences.
 func (a *app) openHTTPAPI() {
+	a.loadHTTPAPIRequests()
 	if cfg, enabled := httpAPIConfigFromEnvAndArgs(os.Args[1:]); enabled {
 		a.httpAPI.envOverride = true
 		if _, err := a.startHTTPAPI(cfg); err != nil {
@@ -147,6 +153,7 @@ func (a *app) startHTTPAPI(cfg httpapi.Config) (string, error) {
 	msg := fmt.Sprintf("HTTP API listening on http://%s (auth=%v)", a.httpAPI.addr, cfg.Token != "")
 	log.Printf("http api: %s", msg)
 	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityInfo, Source: httpAPISource, Message: msg})
+	a.buildTrayMenu()
 	return a.httpAPI.addr, nil
 }
 
@@ -170,7 +177,11 @@ func (a *app) closeHTTPAPI() {
 	a.httpAPI.ln = nil
 	a.httpAPI.addr = ""
 	a.httpAPI.token = ""
+	a.httpAPI.auditMu.Lock()
+	a.httpAPI.inFlight = 0
+	a.httpAPI.auditMu.Unlock()
 	a.httpAPI.running = false
+	a.buildTrayMenu()
 }
 
 func (a *app) httpHandlers() httpapi.Handlers {
@@ -187,6 +198,8 @@ func (a *app) httpHandlers() httpapi.Handlers {
 		Log: func(level, msg string) {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: httpAPISource, Message: msg})
 		},
+		OnRequestStart: a.onHTTPAPIRequestStart,
+		OnRequestDone:  a.onHTTPAPIRequestDone,
 	}
 }
 

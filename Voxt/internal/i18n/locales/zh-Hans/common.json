@@ -479,5 +479,12 @@
   "Windows asks for the microphone the first time you record.": "Windows 会在你第一次录音时询问麦克风权限。",
   "Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.": "没有辅助功能权限时，只能用 %s 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
   "System audio only": "仅系统音频",
-  "Speech context": "识别上下文"
+  "Speech context": "识别上下文",
+  "Clear": "清空",
+  "Unknown client": "未知客户端",
+  "%s called the HTTP API": "%s 调用了 HTTP API",
+  "Recent HTTP API requests are listed in Settings → Privacy.": "最近的 HTTP API 请求记录可在“设置 → 隐私”中查看。",
+  "Blocked an unauthorised HTTP API request from %s": "已拦截来自 %s 的未授权 HTTP API 请求",
+  "Check Settings → Privacy → HTTP API if you did not expect this.": "如果不是你发起的请求，请前往“设置 → 隐私 → HTTP API”检查。",
+  "Cleared HTTP API request log": "已清空 HTTP API 请求日志"
 }

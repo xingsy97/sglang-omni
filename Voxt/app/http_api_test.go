@@ -527,3 +527,120 @@ func TestHTTPAPISettingsUIAndHotReload(t *testing.T) {
 		t.Fatalf("expected HTTP API stopped and persisted false")
 	}
 }
+
+func TestHTTPAPIRequestAuditNotificationsAndTray(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	defer a.closeHTTPAPI()
+
+	// Start HTTP API with a token and verify tray menu shows live status.
+	a.saveHTTPAPIConfig("127.0.0.1:0", "audit-secret")
+	a.setHTTPAPIEnabled(true)
+	if !a.httpAPI.running {
+		t.Fatalf("HTTP API failed to start: %q", a.httpAPI.lastErr)
+	}
+
+	hasTrayPrefix := func(prefix string) bool {
+		for _, it := range a.trayItems() {
+			if strings.HasPrefix(it.Label, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasTrayPrefix("HTTP API: " + a.httpAPI.addr) {
+		t.Fatalf("expected HTTP API item in tray menu when running")
+	}
+
+	// 1. Trigger a 401 unauthorized request and an authorized request with a secret body.
+	resp, _ := getHTTP(t, "http://"+a.httpAPI.addr+"/v1/status", "wrong-token")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", resp.StatusCode)
+	}
+	secretPayload := "TOP_SECRET_USER_TEXT_MUST_NOT_BE_LOGGED"
+	req, err := http.NewRequest(http.MethodPost, "http://"+a.httpAPI.addr+"/v1/transcribe",
+		strings.NewReader(`{"text":"`+secretPayload+`","enhance":false}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer audit-secret")
+	req.Header.Set("X-Client-Name", "my-coding-agent")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /v1/transcribe: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("transcribe status = %d, want 200", resp.StatusCode)
+	}
+
+	// Drain posted UI updates cleanly.
+	frames(tt)
+	if len(a.httpAPI.requests) != 2 {
+		t.Fatalf("expected 2 audited requests, got %d: %+v", len(a.httpAPI.requests), a.httpAPI.requests)
+	}
+	if a.httpAPI.requests[0].Path != "/v1/transcribe" || a.httpAPI.requests[0].Client != "my-coding-agent" || a.httpAPI.requests[0].AuthFailed {
+		t.Fatalf("unexpected newest request event: %+v", a.httpAPI.requests[0])
+	}
+	if !a.httpAPI.requests[1].AuthFailed || a.httpAPI.requests[1].Status != http.StatusUnauthorized {
+		t.Fatalf("unexpected 401 request event: %+v", a.httpAPI.requests[1])
+	}
+
+	// Verify persisted SQLite audit doc never stores any request text.
+	rawDoc, ok, err := a.lib.store.Documents().Get(context.Background(), httpAPIRequestsDoc)
+	if err != nil || !ok {
+		t.Fatalf("expected persisted http_api_requests doc: ok=%v err=%v", ok, err)
+	}
+	if strings.Contains(string(rawDoc), secretPayload) || strings.Contains(string(rawDoc), "audit-secret") {
+		t.Fatalf("audit doc leaked sensitive text or token: %s", string(rawDoc))
+	}
+
+	// Verify desktop notifications were posted for both the blocked 401 and the new client.
+	notes, err := a.notes.List(context.Background())
+	if err != nil {
+		t.Fatalf("notes.List: %v", err)
+	}
+	var sawBlocked, sawClient bool
+	for _, n := range notes {
+		if strings.Contains(n.Title, "Blocked an unauthorised HTTP API request") {
+			sawBlocked = true
+		}
+		if strings.Contains(n.Title, "my-coding-agent") && strings.Contains(n.Title, "called the HTTP API") {
+			sawClient = true
+		}
+	}
+	if !sawBlocked || !sawClient {
+		t.Fatalf("expected notifications (blocked=%v, client=%v), got %+v", sawBlocked, sawClient, notes)
+	}
+
+	// Verify tray menu reflects request count and Privacy UI renders Last request + Request log modal.
+	if !hasTrayPrefix("HTTP API: " + a.httpAPI.addr + " (2 requests)") {
+		t.Fatalf("expected tray item to include request count")
+	}
+	openPrivacy(t, a, tt)
+	tt.Scroll(float32(windowWidth)*0.6, 900, 0, 10000)
+	frames(tt)
+	if !has(tt, "Last request") || !has(tt, "Request log…") {
+		t.Fatalf("missing Last request / Request log controls in Privacy settings: %q", firstTexts(tt))
+	}
+	a.settingsForm.httpAPILogOpen = true
+	frames(tt)
+	if !has(tt, "HTTP API request log") {
+		t.Fatalf("expected HTTP API request log dialog to open")
+	}
+
+	// Simulate restart reload, then clear and verify empty.
+	a.httpAPI.requests = nil
+	a.loadHTTPAPIRequests()
+	if len(a.httpAPI.requests) != 2 {
+		t.Fatalf("expected 2 requests reloaded from SQLite, got %d", len(a.httpAPI.requests))
+	}
+	a.clearHTTPAPIRequests()
+	if len(a.httpAPI.requests) != 0 {
+		t.Fatalf("expected requests cleared, got %d", len(a.httpAPI.requests))
+	}
+	a.setHTTPAPIEnabled(false)
+	if hasTrayPrefix("HTTP API:") {
+		t.Fatalf("expected HTTP API tray item removed when stopped")
+	}
+}

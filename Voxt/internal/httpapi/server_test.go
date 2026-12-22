@@ -499,3 +499,57 @@ func TestServeGracefulShutdown(t *testing.T) {
 		t.Fatal("Serve did not shut down in time")
 	}
 }
+
+func TestRequestAuditHooksMetadataOnly(t *testing.T) {
+	var starts int
+	var events []RequestEvent
+	srv, err := New(Config{ListenAddr: "127.0.0.1:0", Token: "secret-tok"}, Handlers{
+		Status: func(context.Context) Status {
+			return Status{Version: "test"}
+		},
+		OnRequestStart: func(_, _, _ string) { starts++ },
+		OnRequestDone:  func(ev RequestEvent) { events = append(events, ev) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h := srv.Handler()
+
+	// GET /v1/health 200 probes should not spam the request log.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+	if rec.Code != http.StatusOK || starts != 0 || len(events) != 0 {
+		t.Fatalf("health probe audited unexpectedly: code=%d starts=%d events=%d", rec.Code, starts, len(events))
+	}
+
+	// Unauthorized request -> recorded with AuthFailed=true and sanitized client.
+	req := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	req.RemoteAddr = "192.168.1.99:54321"
+	req.Header.Set("User-Agent", "curl/8.7.1 extra info")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d, want 401", rec.Code)
+	}
+
+	// Authorized request with X-Client-Name -> recorded with status 200.
+	req = httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	req.RemoteAddr = "127.0.0.1:43210"
+	req.Header.Set("Authorization", "Bearer secret-tok")
+	req.Header.Set("X-Client-Name", "claude-code")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auth status = %d, want 200", rec.Code)
+	}
+
+	if starts != 2 || len(events) != 2 {
+		t.Fatalf("starts=%d events=%d, want 2/2", starts, len(events))
+	}
+	if !events[0].AuthFailed || events[0].Status != http.StatusUnauthorized || events[0].RemoteIP != "192.168.1.99" || events[0].Client != "curl/8.7.1" {
+		t.Fatalf("unexpected 401 event: %+v", events[0])
+	}
+	if events[1].AuthFailed || events[1].Status != http.StatusOK || events[1].RemoteIP != "127.0.0.1" || events[1].Client != "claude-code" {
+		t.Fatalf("unexpected 200 event: %+v", events[1])
+	}
+}

@@ -139,6 +139,19 @@ func NewError(status int, code, msg string) *APIError {
 	return &APIError{Status: status, Code: code, Message: msg}
 }
 
+// RequestEvent records privacy-safe metadata about one HTTP API request.
+// No audio, input text, or response body is ever included.
+type RequestEvent struct {
+	At         time.Time `json:"at"`
+	Method     string    `json:"method"`
+	Path       string    `json:"path"`
+	Status     int       `json:"status"`
+	DurationMS int64     `json:"duration_ms"`
+	RemoteIP   string    `json:"remote_ip"`
+	Client     string    `json:"client,omitempty"`
+	AuthFailed bool      `json:"auth_failed,omitempty"`
+}
+
 // Handlers connects the HTTP routes to Voxt's domain services.
 type Handlers struct {
 	Status           func(ctx context.Context) Status
@@ -151,6 +164,8 @@ type Handlers struct {
 	HistoryStatus    func(ctx context.Context) (historyapi.Status, bool, error)
 	HistoryExport    func(ctx context.Context, req historyapi.Request) ([]historyapi.Row, bool, error)
 	Log              func(level, msg string)
+	OnRequestStart   func(method, path, remoteIP string)
+	OnRequestDone    func(ev RequestEvent)
 }
 
 // Server serves Voxt's HTTP API.
@@ -219,13 +234,78 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		if r.URL.Path != "/v1/health" && s.cfg.Token != "" && !s.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="voxt"`)
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
-			return
+		start := time.Now()
+		remoteIP := remoteIPFromAddr(r.RemoteAddr)
+		client := clientLabelFromRequest(r)
+		isHealth := r.Method == http.MethodGet && r.URL.Path == "/v1/health"
+		if !isHealth && s.handlers.OnRequestStart != nil {
+			s.handlers.OnRequestStart(r.Method, r.URL.Path, remoteIP)
 		}
-		s.mux.ServeHTTP(w, r)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		authFailed := false
+		if r.URL.Path != "/v1/health" && s.cfg.Token != "" && !s.authorized(r) {
+			authFailed = true
+			w.Header().Set("WWW-Authenticate", `Bearer realm="voxt"`)
+			writeError(rec, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+		} else {
+			s.mux.ServeHTTP(rec, r)
+		}
+		if (!isHealth || rec.status != http.StatusOK) && s.handlers.OnRequestDone != nil {
+			s.handlers.OnRequestDone(RequestEvent{
+				At:         start,
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Status:     rec.status,
+				DurationMS: time.Since(start).Milliseconds(),
+				RemoteIP:   remoteIP,
+				Client:     client,
+				AuthFailed: authFailed,
+			})
+		}
 	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func remoteIPFromAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(addr, "[]")
+}
+
+// clientLabelFromRequest extracts a short, privacy-safe client identifier from
+// X-Client-Name or the first product token of User-Agent.
+func clientLabelFromRequest(r *http.Request) string {
+	raw := strings.TrimSpace(r.Header.Get("X-Client-Name"))
+	if raw == "" {
+		ua := strings.TrimSpace(r.Header.Get("User-Agent"))
+		if token, _, ok := strings.Cut(ua, " "); ok {
+			raw = token
+		} else {
+			raw = ua
+		}
+	}
+	raw = strings.Map(func(ch rune) rune {
+		if ch < 0x20 || ch == 0x7f {
+			return -1
+		}
+		return ch
+	}, raw)
+	raw = strings.TrimSpace(raw)
+	if runes := []rune(raw); len(runes) > 48 {
+		return string(runes[:48])
+	}
+	return raw
 }
 
 func (s *Server) authorized(r *http.Request) bool {

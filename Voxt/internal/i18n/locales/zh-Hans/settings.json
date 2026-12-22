@@ -688,5 +688,13 @@
   "HTTP API settings saved": "HTTP API 设置已保存",
   "Could not generate a token": "无法生成 Token",
   "Generated a new HTTP API token": "已生成新的 HTTP API Token",
-  "No token to copy": "当前没有可复制的 Token"
+  "No token to copy": "当前没有可复制的 Token",
+  "Last request": "最近请求",
+  "Request log…": "请求日志…",
+  "HTTP API request log": "HTTP API 请求日志",
+  "Recent network requests to Voxt's HTTP API. No audio or text is kept here.": "最近通过 HTTP API 收到的网络请求。这里不保存任何音频或文字内容。",
+  "No requests yet": "还没有请求记录",
+  "Handling %d request…": "正在处理 %d 个请求…",
+  "Handling %d requests…": "正在处理 %d 个请求…",
+  "%d (blocked)": "%d（已拦截）"
 }

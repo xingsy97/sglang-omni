@@ -225,6 +225,9 @@ func (host *meetingDemoHost) copyHTTPAPICurl()      { host.record("copyHTTPAPICu
 func (host *meetingDemoHost) copyHTTPAPIAgentPrompt() {
 	host.record("copyHTTPAPIAgentPrompt")
 }
+func (host *meetingDemoHost) clearHTTPAPIRequests() {
+	host.record("clearHTTPAPIRequests")
+}
 
 func (host *meetingDemoHost) openStorageFolder(directory string) {
 	host.record("openStorageFolder %s", directory)

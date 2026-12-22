@@ -13,7 +13,7 @@ func (a *app) privacySettingsModel(now time.Time) settingsPrivacyViewState {
 	return buildSettingsPrivacyViewState(i18n.CurrentTranslator(), settingsPrivacyStateInput{
 		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, HasUpdateFeed: a.upd != nil, ClearHistoryAsk: a.clearHistoryAsk,
 		HistoryAccess: a.historyAccessModel(now),
-		HTTPAPI:       a.httpAPIModel(),
+		HTTPAPI:       a.httpAPIModel(now),
 	})
 }
 

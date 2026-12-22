@@ -72,4 +72,35 @@ func httpAPISection(c *ui.Context, state *httpAPIViewState, actions httpAPIActio
 			actions.copyHTTPAPIAgentPrompt()
 		}
 	})
+
+	if state.ShowLastRequest {
+		settingRowNote(c, "priv-http-last-req", i18n.T("Last request"), state.LastRequest, func() {
+			if ui.Button(c.Key("priv-http-req-log"), i18n.T("Request log…")).Clicked() {
+				local.httpAPILogOpen = true
+			}
+		})
+	}
+
+	httpAPIDialogs(c, state, actions, local)
+}
+
+func httpAPIDialogs(c *ui.Context, state *httpAPIViewState, actions httpAPIActions, local *settingsPrivacyLocalUI) {
+	if local.httpAPILogOpen {
+		dialogFrame(c, "priv-http-requests", &local.httpAPILogOpen, i18n.T("HTTP API request log"), i18n.T("Recent network requests to Voxt's HTTP API. No audio or text is kept here."), 540, func() {
+			if len(state.RequestLines) == 0 {
+				caption(c, i18n.T("No requests yet"))
+			}
+			for _, line := range state.RequestLines {
+				caption(c, line)
+			}
+		}, func() {
+			if ghostButton(c.Key("priv-http-requests-clear"), i18n.T("Clear")).Disabled(len(state.RequestLines) == 0).Clicked() {
+				actions.clearHTTPAPIRequests()
+			}
+			ui.Spacer(c)
+			if primaryButton(c.Key("priv-http-requests-done"), i18n.T("Done")).Clicked() {
+				local.httpAPILogOpen = false
+			}
+		})
+	}
 }
