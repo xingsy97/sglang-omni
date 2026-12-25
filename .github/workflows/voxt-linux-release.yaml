@@ -224,9 +224,9 @@ jobs:
           test -f /usr/share/applications/dev.hehehai.voxtnew.desktop
 
           echo "==> Smoke testing installed voxtnew-helper protocol handshake"
-          helper_resp="$(printf '{"id":1,"method":"helper.hello","params":{"appVersion":"%s","protocol":1}}\n' "$VERSION" | timeout 10 /usr/lib/voxt/voxtnew-helper | head -1)"
+          helper_resp="$(printf '{"id":"1","method":"helper.hello","params":{"appVersion":"%s","protocol":1}}\n' "$VERSION" | timeout 10 /usr/lib/voxt/voxtnew-helper | head -1)"
           echo "helper response: $helper_resp"
-          echo "$helper_resp" | jq -e '.ok == true' >/dev/null
+          echo "$helper_resp" | jq -e '.id == "1" and .error == null and .result != null' >/dev/null
 
           echo "==> Smoke testing relocatable installed omni CUDA server wrapper (mock backend)"
           python3 - <<'PY'
@@ -265,12 +265,16 @@ jobs:
             sleep 0.25
           done
 
-          health_json="$(curl -fsS -H "Authorization: Bearer ci-smoke-token" http://127.0.0.1:18769/v1/health)"
-          echo "GET /v1/health (authorized): $health_json"
+          health_json="$(curl -fsS http://127.0.0.1:18769/v1/health)"
+          echo "GET /v1/health: $health_json"
           echo "$health_json" | jq -e '.ok == true' >/dev/null
 
-          unauth_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18769/v1/health)"
-          echo "GET /v1/health (unauthorized): HTTP $unauth_code"
+          status_json="$(curl -fsS -H "Authorization: Bearer ci-smoke-token" http://127.0.0.1:18769/v1/status)"
+          echo "GET /v1/status (authorized): $status_json"
+          echo "$status_json" | jq -e '(.endpoints | length) > 0' >/dev/null
+
+          unauth_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18769/v1/status)"
+          echo "GET /v1/status (unauthorized): HTTP $unauth_code"
           test "$unauth_code" = "401"
 
           kill "$SERVE_PID" && wait "$SERVE_PID" || true

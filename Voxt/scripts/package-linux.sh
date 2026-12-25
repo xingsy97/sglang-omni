@@ -230,7 +230,8 @@ Installed-Size: ${INSTALLED_KB}
 Maintainer: Voxt Linux Contributors <voxt@sglang-omni.local>
 Homepage: https://github.com/sgl-project/sglang-omni
 Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, pipewire-pulse | pulseaudio, pulseaudio-utils, wl-clipboard, libsecret-tools, xdg-desktop-portal, python3
-Recommends: xdg-desktop-portal-gnome, wtype, grim, fonts-noto-cjk
+Recommends: wtype, grim, fonts-noto-cjk
+Suggests: xdg-desktop-portal-gnome
 Description: Voxt AI voice input and local HTTP API for Ubuntu Wayland + CUDA
  Voxt provides fast local AI speech-to-text dictation, meeting transcription,
  personal dictionary & snippets, and an opt-in local/LAN HTTP API on Ubuntu LTS
