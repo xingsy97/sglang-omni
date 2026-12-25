@@ -40,12 +40,15 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -164,11 +167,41 @@ class SpeechBackend:
     def __init__(self, model_name: str, model_kind: str) -> None:
         self.model_name = model_name
         self.model_kind = model_kind
+        self._infer_lock = threading.Lock()
+        self._final_pending = 0
+        self._pending_lock = threading.Lock()
 
     def transcribe_wav(
         self, wav_bytes: bytes, language: str = "", prompt: str = ""
     ) -> TranscriptionResult:
         raise NotImplementedError
+
+    def transcribe_final(
+        self, wav_bytes: bytes, language: str = "", prompt: str = ""
+    ) -> TranscriptionResult:
+        """Serialize Final inference and give it priority over realtime previews."""
+        with self._pending_lock:
+            self._final_pending += 1
+        try:
+            with self._infer_lock:
+                return self.transcribe_wav(wav_bytes, language, prompt)
+        finally:
+            with self._pending_lock:
+                self._final_pending -= 1
+
+    def transcribe_preview(
+        self, wav_bytes: bytes, language: str = "", prompt: str = ""
+    ) -> TranscriptionResult | None:
+        """Best-effort preview: skip immediately if busy or a Final is waiting."""
+        with self._pending_lock:
+            if self._final_pending > 0:
+                return None
+        if not self._infer_lock.acquire(blocking=False):
+            return None
+        try:
+            return self.transcribe_wav(wav_bytes, language, prompt)
+        finally:
+            self._infer_lock.release()
 
     def vad_timestamps(self, wav_bytes: bytes, threshold: float = 0.5) -> list[dict[str, int]]:
         pcm = wav_bytes[44:] if wav_bytes[:4] == b"RIFF" and len(wav_bytes) > 44 else wav_bytes
@@ -292,6 +325,56 @@ class SGLangOmniProxyBackend(SpeechBackend):
         )
 
 
+def _probe_nvidia_smi() -> str:
+    if not shutil.which("nvidia-smi"):
+        return ""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        return out if res.returncode != 0 else ""
+    except Exception as exc:
+        return str(exc)
+
+
+def diagnose_cuda_unavailable(
+    torch_version: str,
+    torch_cuda_version: str | None,
+    nvidia_smi_error: str | None = None,
+) -> str:
+    """Build an actionable fail-fast error instead of silently downgrading to slow CPU."""
+    smi_err = _probe_nvidia_smi() if nvidia_smi_error is None else nvidia_smi_error
+    if "driver/library version mismatch" in smi_err.lower():
+        return (
+            "NVIDIA CUDA is unavailable: NVML Driver/library version mismatch "
+            "(usually caused by an Ubuntu NVIDIA driver package upgrade before rebooting). "
+            "Run 'sudo reboot' so the kernel module matches the installed NVIDIA library, "
+            "or set VOXT_CUDA_ALLOW_CPU=1 to explicitly allow slow CPU inference."
+        )
+    if not torch_cuda_version:
+        return (
+            f"NVIDIA CUDA is unavailable: active PyTorch ({torch_version}, {sys.executable}) "
+            "is a CPU-only build without CUDA support. Re-run 'voxt-setup-cuda' (without --cpu) "
+            "to install CUDA wheels, or set VOXT_CUDA_ALLOW_CPU=1 to explicitly allow slow CPU inference."
+        )
+    if smi_err:
+        first_line = smi_err.splitlines()[0].strip()
+        return (
+            f"NVIDIA CUDA is unavailable (nvidia-smi failed: {first_line}). "
+            "Check your NVIDIA driver or reboot, or set VOXT_CUDA_ALLOW_CPU=1 to explicitly allow slow CPU inference."
+        )
+    return (
+        f"NVIDIA CUDA is unavailable (torch={torch_version}, torch.version.cuda={torch_cuda_version}). "
+        "Refusing to silently downgrade large speech model inference to slow CPU float32. "
+        "Verify 'nvidia-smi' works, configure VOXT_CUDA_BACKEND_URL for an external sglang-omni server, "
+        "or set VOXT_CUDA_ALLOW_CPU=1 to explicitly opt into CPU inference."
+    )
+
+
 class TorchCudaBackend(SpeechBackend):
     """Loads Silero VAD, Qwen3-ASR, MOSS-Transcribe-Diarize, or Whisper on CUDA (or CPU fallback)."""
 
@@ -314,10 +397,18 @@ class TorchCudaBackend(SpeechBackend):
             bf16_ok = getattr(torch.cuda, "is_bf16_supported", lambda: False)()
             self._dtype = torch.bfloat16 if bf16_ok else torch.float16
         else:
+            allow_cpu = os.environ.get("VOXT_CUDA_ALLOW_CPU", "").strip().lower() in ("1", "true", "yes")
+            if model_kind != "silero_vad" and not allow_cpu:
+                raise RuntimeError(
+                    diagnose_cuda_unavailable(
+                        getattr(torch, "__version__", "unknown"),
+                        getattr(getattr(torch, "version", None), "cuda", None),
+                    )
+                )
             self._device = "cpu"
             self._dtype = torch.float32
             print(
-                "voxt_cuda_server: NVIDIA CUDA unavailable; falling back to CPU float32",
+                f"voxt_cuda_server: running {model_kind} on CPU float32 (VOXT_CUDA_ALLOW_CPU={allow_cpu})",
                 file=sys.stderr,
                 flush=True,
             )
@@ -408,6 +499,12 @@ class TorchCudaBackend(SpeechBackend):
                     trust_remote_code=trust_rc,
                     **rev_kwargs,
                 )
+        print(
+            f"voxt_cuda_server: model ready kind={model_kind} model={model_name} "
+            f"device={self._device} dtype={self._dtype}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _transcribe_moss(self, wav_path: str, language: str, prompt: str) -> TranscriptionResult:
         try:
@@ -741,24 +838,75 @@ async def _handle_realtime_ws(
             samples = len(audio_buf) // 2
             if samples >= next_partial_samples:
                 next_partial_samples = samples + 16000
+                try:
+                    res = await asyncio.to_thread(
+                        backend.transcribe_preview,
+                        _pcm16_to_wav(bytes(audio_buf)),
+                        language,
+                        prompt,
+                    )
+                    if res is not None:
+                        await send_json(
+                            {
+                                "type": "transcription.segment",
+                                "segment_id": 0,
+                                "text": res.text,
+                                "is_final": False,
+                            }
+                        )
+                except Exception as exc:
+                    traceback.print_exc(file=sys.stderr)
+                    sys.stderr.flush()
+                    await send_json(
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "server_error",
+                                "code": "preview_failed",
+                                "message": str(exc),
+                            },
+                        }
+                    )
+        elif etype == "input_audio_buffer.commit":
+            try:
                 res = await asyncio.to_thread(
-                    backend.transcribe_wav, _pcm16_to_wav(bytes(audio_buf)), language, prompt
+                    backend.transcribe_final, _pcm16_to_wav(bytes(audio_buf)), language, prompt
                 )
                 await send_json(
-                    {"type": "transcription.segment", "segment_id": 0, "text": res.text, "is_final": False}
+                    {"type": "transcription.segment", "segment_id": 0, "text": res.text, "is_final": True}
                 )
-        elif etype == "input_audio_buffer.commit":
-            res = await asyncio.to_thread(
-                backend.transcribe_wav, _pcm16_to_wav(bytes(audio_buf)), language, prompt
-            )
-            await send_json(
-                {"type": "transcription.segment", "segment_id": 0, "text": res.text, "is_final": True}
-            )
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+                await send_json(
+                    {
+                        "type": "error",
+                        "error": {
+                            "type": "server_error",
+                            "code": "transcription_failed",
+                            "message": str(exc),
+                        },
+                    }
+                )
         elif etype == "transcription.done":
-            res = await asyncio.to_thread(
-                backend.transcribe_wav, _pcm16_to_wav(bytes(audio_buf)), language, prompt
-            )
-            await send_json({"type": "transcription.completed", "text": res.text})
+            try:
+                res = await asyncio.to_thread(
+                    backend.transcribe_final, _pcm16_to_wav(bytes(audio_buf)), language, prompt
+                )
+                await send_json({"type": "transcription.completed", "text": res.text})
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+                await send_json(
+                    {
+                        "type": "error",
+                        "error": {
+                            "type": "server_error",
+                            "code": "transcription_failed",
+                            "message": str(exc),
+                        },
+                    }
+                )
             return
 
 
@@ -773,6 +921,31 @@ async def _send_http_json(writer: asyncio.StreamWriter, status: int, obj: Any) -
     ).encode() + body
     writer.write(resp)
     await writer.drain()
+
+
+async def _read_http_body(reader: asyncio.StreamReader, headers: dict[str, str]) -> bytes:
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        chunks = bytearray()
+        while True:
+            size_line = await reader.readline()
+            if not size_line:
+                break
+            size_str = size_line.decode("ascii", errors="replace").split(";", 1)[0].strip()
+            if not size_str:
+                break
+            n = int(size_str, 16)
+            if n == 0:
+                # Consume trailing CRLF/trailers.
+                while True:
+                    trailer = await reader.readline()
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            chunks.extend(await reader.readexactly(n))
+            await reader.readexactly(2)  # trailing CRLF
+        return bytes(chunks)
+    content_len = int(headers.get("content-length", "0"))
+    return await reader.readexactly(content_len) if content_len > 0 else b""
 
 
 async def _handle_client(
@@ -805,8 +978,7 @@ async def _handle_client(
                 await _handle_realtime_ws(backend, reader, writer)
             return
 
-        content_len = int(headers.get("content-length", "0"))
-        body = await reader.readexactly(content_len) if content_len > 0 else b""
+        body = await _read_http_body(reader, headers)
 
         if method == "GET" and path == "/health":
             await _send_http_json(
@@ -831,9 +1003,10 @@ async def _handle_client(
             )
             await writer.drain()
 
+            t_req = time.monotonic()
             task = asyncio.create_task(
                 asyncio.to_thread(
-                    backend.transcribe_wav, wav, fields.get("language", ""), fields.get("prompt", "")
+                    backend.transcribe_final, wav, fields.get("language", ""), fields.get("prompt", "")
                 )
             )
             while not task.done():
@@ -841,7 +1014,31 @@ async def _handle_client(
                 await writer.drain()
                 await asyncio.sleep(0.25)
 
-            res = await task
+            try:
+                res = await task
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+                err_payload = {
+                    "type": "error",
+                    "error": {
+                        "type": "server_error",
+                        "code": "transcription_failed",
+                        "message": str(exc),
+                    },
+                }
+                writer.write(
+                    f"data: {json.dumps(err_payload)}\n\ndata: [DONE]\n\n".encode("utf-8")
+                )
+                await writer.drain()
+                return
+
+            print(
+                f"voxt_cuda_server: final ok kind={backend.model_kind} chars={len(res.text)} "
+                f"elapsed={time.monotonic() - t_req:.2f}s",
+                file=sys.stderr,
+                flush=True,
+            )
             done_payload: dict[str, Any] = {
                 "type": "transcript.text.done",
                 "text": res.text,
@@ -858,6 +1055,9 @@ async def _handle_client(
             return
 
         await _send_http_json(writer, 404, {"detail": f"not found: {path}"})
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
     finally:
         try:
             writer.close()

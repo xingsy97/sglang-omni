@@ -136,6 +136,15 @@ jobs:
           assert mod.should_trust_remote_code("moss_transcribe_diarize") is True
           print("Supply-chain unit tests (pinned HF revisions + minimal trust_remote_code) OK")
 
+          # 1b2. Fail-fast CUDA diagnostic unit tests (no silent CPU downgrade)
+          msg_nvml = mod.diagnose_cuda_unavailable("2.11.0+cu128", "12.8", "Failed to initialize NVML: Driver/library version mismatch")
+          assert "sudo reboot" in msg_nvml and "VOXT_CUDA_ALLOW_CPU=1" in msg_nvml, msg_nvml
+          msg_cpu = mod.diagnose_cuda_unavailable("2.16.0+cpu", None, "")
+          assert "CPU-only build" in msg_cpu and "voxt-setup-cuda" in msg_cpu, msg_cpu
+          msg_gen = mod.diagnose_cuda_unavailable("2.11.0+cu128", "12.8", "")
+          assert "Refusing to silently downgrade" in msg_gen and "VOXT_CUDA_ALLOW_CPU=1" in msg_gen, msg_gen
+          print("CUDA fail-fast diagnostic unit tests OK")
+
           # 1c. Audit all bundled SHA-256 lockfiles (100% exact == pins + 64-hex sha256)
           import re
           locks = sorted(Path("Voxt/scripts/cuda-locks").glob("*.lock"))
@@ -380,6 +389,22 @@ jobs:
           # Verify resolve-python.sh auto-discovers the newly created strict venv
           discovered_strict="$(VOXT_CUDA_VENV="$STRICT_VENV" /usr/lib/voxt/omni/resolve-python.sh)"
           test "$discovered_strict" = "$STRICT_VENV/bin/python"
+          # Verify ASR model fails fast on CPU-only torch instead of silently downgrading
+          python3 - "$STRICT_VENV" <<'PY'
+          import json, os, subprocess, sys
+          env = dict(os.environ, VOXT_CUDA_VENV=sys.argv[1])
+          p = subprocess.run(
+              ["/usr/lib/voxt/omni/bin/qwen3_asr_server",
+               "--supervised", "--host", "127.0.0.1", "--port", "0",
+               "--model-directory", "/tmp", "--model-kind", "qwen3_asr"],
+              input="", capture_output=True, text=True, timeout=30, env=env
+          )
+          assert p.returncode != 0, "expected fail-fast when CUDA is unavailable without VOXT_CUDA_ALLOW_CPU=1"
+          fail_msg = json.loads(p.stdout.strip().splitlines()[0])
+          assert fail_msg.get("event") == "failed", fail_msg
+          assert "VOXT_CUDA_ALLOW_CPU=1" in fail_msg.get("reason", ""), fail_msg
+          print("CUDA fail-fast live test OK:", fail_msg["reason"])
+          PY
           rm -rf "$(dirname "$STRICT_VENV")"
 
           echo "==> Smoke testing installed /usr/bin/voxt serve (headless HTTP API + bundled SQLite)"
