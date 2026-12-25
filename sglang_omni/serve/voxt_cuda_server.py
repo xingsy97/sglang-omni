@@ -78,6 +78,35 @@ DEFAULT_CUDA_REPO_BY_KIND: dict[str, str] = {
     "silero_vad": "snakers4/silero-vad",
 }
 
+# Verified immutable HuggingFace Git commit SHAs for supply-chain pinning.
+# Local directories downloaded by Voxt's Go catalog (already pinned there)
+# load directly from disk without a remote revision. Override via VOXT_CUDA_REVISION.
+PINNED_CUDA_REVISIONS: dict[str, str] = {
+    "Qwen/Qwen3-ASR-1.7B": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "Qwen/Qwen3-ASR-0.6B": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+    "openai/whisper-large-v3-turbo": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+    "openai/whisper-large-v3": "06f233fe06e710322aca913c1bc4249a0d71fce1",
+    "openai/whisper-small": "973afd24965f72e36ca33b3055d56a652f456b4d",
+    "OpenMOSS-Team/MOSS-Transcribe-Diarize": "704aa4a9c304e8520be88901e0d1960158ef5b15",
+}
+
+
+def resolve_cuda_revision(model_id: str) -> str | None:
+    """Return the pinned HuggingFace commit SHA for remote repos, or None for local dirs."""
+    if Path(model_id).is_dir():
+        return None
+    override = os.environ.get("VOXT_CUDA_REVISION", "").strip()
+    if override:
+        return override
+    return PINNED_CUDA_REVISIONS.get(model_id)
+
+
+def should_trust_remote_code(model_kind: str) -> bool:
+    """Only enable trust_remote_code for pinned custom-architecture models or explicit opt-in."""
+    if model_kind == "moss_transcribe_diarize":
+        return True
+    return os.environ.get("VOXT_CUDA_TRUST_REMOTE_CODE", "").strip().lower() in ("1", "true", "yes")
+
 
 def resolve_cuda_model_id(model_directory: str, model_kind: str) -> str:
     """Resolve a Voxt model directory into a Linux CUDA checkpoint path or HF ID."""
@@ -299,6 +328,10 @@ class TorchCudaBackend(SpeechBackend):
         self._moss_model = None
         self._moss_processor = None
 
+        revision = resolve_cuda_revision(model_name)
+        rev_kwargs: dict[str, Any] = {"revision": revision} if revision else {}
+        trust_rc = should_trust_remote_code(model_kind)
+
         if model_kind == "silero_vad":
             try:
                 from silero_vad import load_silero_vad  # type: ignore
@@ -320,6 +353,7 @@ class TorchCudaBackend(SpeechBackend):
                 device_map=self._device,
                 max_inference_batch_size=8,
                 max_new_tokens=512,
+                **rev_kwargs,
             )
         elif model_kind == "moss_transcribe_diarize":
             try:
@@ -331,14 +365,16 @@ class TorchCudaBackend(SpeechBackend):
                 ) from exc
             self._moss_processor = AutoProcessor.from_pretrained(
                 model_name,
-                trust_remote_code=True,
+                trust_remote_code=trust_rc,
+                **rev_kwargs,
             )
             self._moss_model = (
                 AutoModelForCausalLM.from_pretrained(
                     model_name,
-                    trust_remote_code=True,
+                    trust_remote_code=trust_rc,
                     dtype=self._dtype,
                     attn_implementation="sdpa",
+                    **rev_kwargs,
                 )
                 .to(self._device)
                 .eval()
@@ -352,13 +388,16 @@ class TorchCudaBackend(SpeechBackend):
                     f"(python: {sys.executable}). Run 'voxt-setup-cuda' or 'pip install -U transformers soundfile'."
                 ) from exc
 
+            # Built-in transformers architectures (e.g. Whisper) run with trust_remote_code=False
+            # by default to avoid executing unreviewed remote Python code.
             try:
                 self._asr_pipe = pipeline(
                     "automatic-speech-recognition",
                     model=model_name,
                     device=self._device,
                     dtype=self._dtype,
-                    trust_remote_code=True,
+                    trust_remote_code=trust_rc,
+                    **rev_kwargs,
                 )
             except TypeError:
                 self._asr_pipe = pipeline(
@@ -366,7 +405,8 @@ class TorchCudaBackend(SpeechBackend):
                     model=model_name,
                     device=self._device,
                     torch_dtype=self._dtype,
-                    trust_remote_code=True,
+                    trust_remote_code=trust_rc,
+                    **rev_kwargs,
                 )
 
     def _transcribe_moss(self, wav_path: str, language: str, prompt: str) -> TranscriptionResult:

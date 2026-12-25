@@ -125,6 +125,43 @@ jobs:
           assert segs is not None and len(segs) == 2 and segs[0]["speaker"] == "S01" and segs[1]["speaker"] == "S02", segs
           print("Unit tests (resolve_cuda_model_id + parse_moss_segments) OK")
 
+          # 1b. Supply-chain unit tests: pinned HF commit revisions & minimal trust_remote_code
+          assert len(mod.resolve_cuda_revision("Qwen/Qwen3-ASR-1.7B") or "") == 40
+          assert len(mod.resolve_cuda_revision("OpenMOSS-Team/MOSS-Transcribe-Diarize") or "") == 40
+          assert len(mod.resolve_cuda_revision("openai/whisper-large-v3-turbo") or "") == 40
+          with tempfile.TemporaryDirectory() as d:
+              assert mod.resolve_cuda_revision(d) is None
+          assert mod.should_trust_remote_code("whisper") is False
+          assert mod.should_trust_remote_code("qwen3_asr") is False
+          assert mod.should_trust_remote_code("moss_transcribe_diarize") is True
+          print("Supply-chain unit tests (pinned HF revisions + minimal trust_remote_code) OK")
+
+          # 1c. Audit all bundled SHA-256 lockfiles (100% exact == pins + 64-hex sha256)
+          import re
+          locks = sorted(Path("Voxt/scripts/cuda-locks").glob("*.lock"))
+          assert len(locks) == 10, f"expected 10 lockfiles, found {len(locks)}"
+          for lf in locks:
+              lines = lf.read_text(encoding="utf-8").splitlines()
+              i = 0
+              pkgs = 0
+              while i < len(lines):
+                  line = lines[i].strip()
+                  if not line or line.startswith("#"):
+                      i += 1
+                      continue
+                  assert re.match(r"^[A-Za-z0-9_.-]+==[^ ]+ \\$", line), f"{lf.name}:{i+1} not exact-pinned: {line!r}"
+                  pkgs += 1
+                  hashes = 0
+                  i += 1
+                  while i < len(lines) and lines[i].strip().startswith("--hash=sha256:"):
+                      h = lines[i].strip().split("--hash=sha256:", 1)[1].rstrip(" \\")
+                      assert re.fullmatch(r"[0-9a-f]{64}", h), f"{lf.name}:{i+1} invalid sha256"
+                      hashes += 1
+                      i += 1
+                  assert hashes > 0, f"{lf.name} package missing --hash=sha256"
+              assert pkgs >= 10, f"{lf.name} unexpectedly small ({pkgs} pkgs)"
+          print(f"All {len(locks)} SHA-256 lockfiles audited OK")
+
           # 2. Supervised mock ready/shutdown protocol
           p = subprocess.Popen(
               [sys.executable, "sglang_omni/serve/voxt_cuda_server.py",
@@ -246,6 +283,9 @@ jobs:
           test -x /usr/lib/voxt/omni/bin/qwen3_asr_server
           test -x /usr/lib/voxt/omni/resolve-python.sh
           test -x /usr/lib/voxt/omni/setup-cuda-env.sh
+          test -f /usr/lib/voxt/omni/locks/torch-cu128-py312.lock
+          test -f /usr/lib/voxt/omni/locks/torch-cpu-py312.lock
+          test -f /usr/lib/voxt/omni/locks/asr-pypi-py312.lock
           test -f /usr/share/applications/dev.hehehai.voxtnew.desktop
 
           echo "==> Smoke testing installed voxtnew-helper protocol handshake"
@@ -328,6 +368,17 @@ jobs:
           echo "resolve-python.sh discovered: $discovered"
           test "$discovered" = "$FAKE_VENV/bin/python"
           rm -rf "$FAKE_HOME"
+
+          echo "==> Smoke testing strict SHA-256 hash-verified voxt-setup-cuda --cpu end-to-end on Ubuntu 24.04 (py312)"
+          sudo apt-get install -y python3-venv
+          STRICT_VENV="$(mktemp -d)/cuda-venv"
+          /usr/bin/voxt-setup-cuda --cpu --venv "$STRICT_VENV"
+          "$STRICT_VENV/bin/python" -m pip check
+          "$STRICT_VENV/bin/python" -c 'import torch, torchaudio, transformers, accelerate, soundfile, numpy, qwen_asr, silero_vad; print("LIVE LOCKFILE IMPORT OK:", torch.__version__, transformers.__version__)'
+          # Verify resolve-python.sh auto-discovers the newly created strict venv
+          discovered_strict="$(VOXT_CUDA_VENV="$STRICT_VENV" /usr/lib/voxt/omni/resolve-python.sh)"
+          test "$discovered_strict" = "$STRICT_VENV/bin/python"
+          rm -rf "$(dirname "$STRICT_VENV")"
 
           echo "==> Smoke testing installed /usr/bin/voxt serve (headless HTTP API + bundled SQLite)"
           TMP_DATA="$(mktemp -d)"
@@ -463,6 +514,7 @@ jobs:
             voxt-setup-cuda --check  # 查看当前自动选中的 Python / PyTorch / GPU 状态
             voxt
             ```
+            > **供应链安全加固**：`voxt-setup-cuda` 默认严格使用随包附带的 **单源 SHA-256 锁定文件**（`/usr/lib/voxt/omni/locks/*.lock`，覆盖 Ubuntu 24.04 Python 3.12 与 Ubuntu 22.04 Python 3.10 的 `cu128`/`cu126`/`cu124`/`cpu`），强制启用 `--require-hashes --only-binary=:all: --no-deps`，禁止执行任意 `setup.py` 源码构建、禁止跨索引混装（`--extra-index-url`），且 HuggingFace 模型下载默认锁定到经校验的 40 位 Git Commit SHA 并最小化 `trust_remote_code`。
           - **方式 B：复用本机已有的 conda / venv PyTorch CUDA 环境**
             Voxt 启动时会自动扫描 `~/.local/share/voxt/cuda-venv`、当前激活的 `$VIRTUAL_ENV` / `$CONDA_PREFIX`，以及 `miniconda3` / `miniforge3` / `anaconda3` / `/opt/conda` 下的环境；也可显式指定：
             ```bash

@@ -29,9 +29,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "${OUT_DIR}/bin"
+mkdir -p "${OUT_DIR}/bin" "${OUT_DIR}/locks"
 SERVER_PY="${REPO_ROOT}/sglang_omni/serve/voxt_cuda_server.py"
 SETUP_SH="${SCRIPT_DIR}/setup-cuda-env.sh"
+LOCKS_DIR="${SCRIPT_DIR}/cuda-locks"
 
 if [[ ! -f "$SERVER_PY" ]]; then
   echo "missing $SERVER_PY" >&2
@@ -41,12 +42,20 @@ if [[ ! -f "$SETUP_SH" ]]; then
   echo "missing $SETUP_SH" >&2
   exit 1
 fi
+if [[ ! -d "$LOCKS_DIR" ]] || ! compgen -G "${LOCKS_DIR}/*.lock" >/dev/null 2>&1; then
+  echo "missing SHA-256 lockfiles in $LOCKS_DIR (run Voxt/scripts/generate-cuda-locks.sh)" >&2
+  exit 1
+fi
 
 cp "$SERVER_PY" "${OUT_DIR}/voxt_cuda_server.py"
 chmod 0755 "${OUT_DIR}/voxt_cuda_server.py"
 
 cp "$SETUP_SH" "${OUT_DIR}/setup-cuda-env.sh"
 chmod 0755 "${OUT_DIR}/setup-cuda-env.sh"
+
+rm -f "${OUT_DIR}/locks/"*.lock
+cp "${LOCKS_DIR}/"*.lock "${OUT_DIR}/locks/"
+chmod 0644 "${OUT_DIR}/locks/"*.lock
 
 cat > "${OUT_DIR}/resolve-python.sh" <<EOF
 #!/usr/bin/env bash
@@ -187,4 +196,4 @@ EOF
   chmod 0755 "${OUT_DIR}/bin/${name}"
 done
 
-echo "Staged relocatable Linux CUDA omni runtime in ${OUT_DIR} (${#SERVERS[@]} server entrypoints + resolver + setup-cuda-env.sh)"
+echo "Staged relocatable Linux CUDA omni runtime in ${OUT_DIR} (${#SERVERS[@]} server entrypoints + resolver + setup-cuda-env.sh + $(ls -1 "${OUT_DIR}/locks/"*.lock | wc -l | tr -d ' ') SHA-256 lockfiles)"

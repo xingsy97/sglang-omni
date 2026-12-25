@@ -85,7 +85,7 @@ if [[ "${SKIP_BUILD}" != "true" ]]; then
   "${SCRIPT_DIR}/build-linux.sh" "${build_args[@]}"
 fi
 
-for req in "${BUILD_DIR}/voxt" "${BUILD_DIR}/voxtnew-helper" "${BUILD_DIR}/libmygo-sqlite3.so" "${BUILD_DIR}/omni/voxt_cuda_server.py" "${BUILD_DIR}/omni/resolve-python.sh" "${BUILD_DIR}/omni/setup-cuda-env.sh" "${BUILD_DIR}/omni/bin/qwen3_asr_server"; do
+for req in "${BUILD_DIR}/voxt" "${BUILD_DIR}/voxtnew-helper" "${BUILD_DIR}/libmygo-sqlite3.so" "${BUILD_DIR}/omni/voxt_cuda_server.py" "${BUILD_DIR}/omni/resolve-python.sh" "${BUILD_DIR}/omni/setup-cuda-env.sh" "${BUILD_DIR}/omni/locks/torch-cu128-py312.lock" "${BUILD_DIR}/omni/locks/asr-pypi-py312.lock" "${BUILD_DIR}/omni/bin/qwen3_asr_server"; do
   if [[ ! -f "${req}" ]]; then
     echo "Missing required build artifact: ${req}" >&2
     exit 1
@@ -123,7 +123,7 @@ cp "${BUILD_DIR}/voxtnew-helper" "${TAR_STAGE}/voxtnew-helper"
 cp "${BUILD_DIR}/libmygo-sqlite3.so" "${TAR_STAGE}/libmygo-sqlite3.so"
 cp -R "${BUILD_DIR}/omni" "${TAR_STAGE}/omni"
 chmod 0755 "${TAR_STAGE}/voxt" "${TAR_STAGE}/voxtnew-helper" "${TAR_STAGE}/omni/voxt_cuda_server.py" "${TAR_STAGE}/omni/resolve-python.sh" "${TAR_STAGE}/omni/setup-cuda-env.sh" "${TAR_STAGE}/omni/bin/"*
-chmod 0644 "${TAR_STAGE}/libmygo-sqlite3.so"
+chmod 0644 "${TAR_STAGE}/libmygo-sqlite3.so" "${TAR_STAGE}/omni/locks/"*.lock
 ln -sfn "omni/setup-cuda-env.sh" "${TAR_STAGE}/voxt-setup-cuda"
 
 [[ -f "${VOXT_DIR}/resources/icon.png" ]] && cp "${VOXT_DIR}/resources/icon.png" "${TAR_STAGE}/icon.png"
@@ -205,7 +205,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "${DEB_ROOT}/usr/lib/voxt/omni/resolve-python.sh" \
     "${DEB_ROOT}/usr/lib/voxt/omni/setup-cuda-env.sh" \
     "${DEB_ROOT}/usr/lib/voxt/omni/bin/"*
-  chmod 0644 "${DEB_ROOT}/usr/lib/voxt/libmygo-sqlite3.so"
+  chmod 0644 "${DEB_ROOT}/usr/lib/voxt/libmygo-sqlite3.so" "${DEB_ROOT}/usr/lib/voxt/omni/locks/"*.lock
 
   ln -sfn "../lib/voxt/voxt" "${DEB_ROOT}/usr/bin/voxt"
   ln -sfn "../lib/voxt/omni/setup-cuda-env.sh" "${DEB_ROOT}/usr/bin/voxt-setup-cuda"
