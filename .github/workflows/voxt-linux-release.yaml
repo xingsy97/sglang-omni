@@ -110,6 +110,7 @@ jobs:
           # 1. Unit tests for resolve_cuda_model_id and MOSS segment parser
           spec = importlib.util.spec_from_file_location("voxt_cuda_server", "sglang_omni/serve/voxt_cuda_server.py")
           mod = importlib.util.module_from_spec(spec)
+          sys.modules[spec.name] = mod
           spec.loader.exec_module(mod)
 
           assert mod.resolve_cuda_model_id("/cache/models--mlx-community--Qwen3-ASR-1.7B-8bit/snapshots/abc", "qwen3_asr") == "Qwen/Qwen3-ASR-1.7B"
