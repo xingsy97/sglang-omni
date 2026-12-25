@@ -107,10 +107,12 @@ jobs:
           import json, subprocess, sys
           p = subprocess.Popen(
               [sys.executable, "sglang_omni/serve/voxt_cuda_server.py",
-               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0"],
+               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0",
+               "--model-directory", "/tmp"],
               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
           )
           line = p.stdout.readline().strip()
+          assert line, f"empty stdout; stderr={p.stderr.read()}"
           msg = json.loads(line)
           assert msg.get("event") == "ready" and msg.get("port", 0) > 0, f"unexpected ready: {line}"
           p.stdin.write('{"command":"shutdown"}\n')
@@ -231,10 +233,12 @@ jobs:
           import json, subprocess
           p = subprocess.Popen(
               ["/usr/lib/voxt/omni/bin/qwen3_asr_server",
-               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0"],
+               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0",
+               "--model-directory", "/tmp"],
               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
           )
           line = p.stdout.readline().strip()
+          assert line, f"empty stdout; stderr={p.stderr.read()}"
           msg = json.loads(line)
           assert msg.get("event") == "ready" and msg.get("port", 0) > 0, f"bad ready: {line}"
           p.stdin.write('{"command":"shutdown"}\n')
