@@ -135,9 +135,9 @@ func TestCudaBridgeServerRoundtrip(t *testing.T) {
 		}
 	}
 	if !strings.Contains(gotFinal, "cuda-mock:qwen3_asr") {
-			t.Errorf("unexpected live final text: %q", gotFinal)
-		}
+		t.Errorf("unexpected live final text: %q", gotFinal)
 	}
+}
 
 // TestCudaBridgeProxyAndEnergyVAD exercises the staged build-omni-cuda.sh
 // wrappers in sglang-proxy mode against a real HTTP upstream:

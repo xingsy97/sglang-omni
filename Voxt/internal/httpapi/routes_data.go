@@ -134,8 +134,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := historyapi.Request{
-		Kind:  strings.TrimSpace(q.Get("kind")),
-		As:    strings.TrimSpace(q.Get("as")),
+		Kind: strings.TrimSpace(q.Get("kind")),
+		As:   strings.TrimSpace(q.Get("as")),
 	}
 	if !since.IsZero() {
 		req.Since = since.UnixMilli()

@@ -12,6 +12,8 @@ mygo_windows_*.syso
 /helper/.swiftpm/
 /resources/darwin-arm64/helper/
 /resources/windows-amd64/voxtnew-helper.exe
+/resources/linux-amd64/helper/
+/resources/linux-arm64/helper/
 
 # The Omni runtime: its build tree is under build/; the staged copy mygo
 # ships, and the sources scripts/mac.sh syncs on the Mac

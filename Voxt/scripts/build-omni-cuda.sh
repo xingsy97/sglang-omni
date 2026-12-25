@@ -34,6 +34,11 @@ if [[ ! -f "$SERVER_PY" ]]; then
   exit 1
 fi
 
+# Bundle voxt_cuda_server.py alongside bin/ so the staged omni/ directory is
+# completely relocatable inside .deb / .tar.gz release packages.
+cp "$SERVER_PY" "${OUT_DIR}/voxt_cuda_server.py"
+chmod +x "${OUT_DIR}/voxt_cuda_server.py"
+
 SERVERS=(
   qwen3_asr_server
   silero_vad_server
@@ -48,9 +53,12 @@ SERVERS=(
 for name in "${SERVERS[@]}"; do
   cat > "${OUT_DIR}/bin/${name}" <<EOF
 #!/usr/bin/env bash
-exec "${PYTHON_BIN}" "${SERVER_PY}" "\$@"
+set -euo pipefail
+SELF_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+PYTHON_BIN="\${VOXT_CUDA_PYTHON:-${PYTHON_BIN}}"
+exec "\${PYTHON_BIN}" "\${SELF_DIR}/../voxt_cuda_server.py" "\$@"
 EOF
   chmod +x "${OUT_DIR}/bin/${name}"
 done
 
-echo "Staged Linux CUDA omni runtime in ${OUT_DIR}/bin (${#SERVERS[@]} server entrypoints)"
+echo "Staged relocatable Linux CUDA omni runtime in ${OUT_DIR} (${#SERVERS[@]} server entrypoints)"

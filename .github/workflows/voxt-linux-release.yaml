@@ -1,0 +1,433 @@
+name: Voxt Linux Release
+
+# Builds, verifies, and publishes Voxt for Linux (Ubuntu LTS GNOME Wayland +
+# PipeWire + NVIDIA CUDA):
+#   - Debian/Ubuntu .deb package:  voxt_<version>_amd64.deb
+#   - Portable standalone tarball: Voxt-<version>-linux-amd64.tar.gz
+#   - SHA-256 checksums:           SHA256SUMS + per-file .sha256
+#
+# Triggers:
+#   - Push a tag matching voxt-linux-v* (e.g. voxt-linux-v2.2.0-linux.1):
+#     runs tests, builds & smoke-tests .deb/.tar.gz, and publishes a GitHub Release.
+#   - Manual workflow_dispatch: runs the full pipeline; publishes a GitHub Release
+#     when publish_release=true (default).
+
+on:
+  push:
+    tags:
+      - "voxt-linux-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 2.2.0-linux.1; defaults to mygo.json version)"
+        required: false
+        type: string
+        default: ""
+      publish_release:
+        description: "Publish a GitHub Release with downloadable .deb and .tar.gz assets"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark the GitHub Release as a prerelease"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: voxt-linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Linux checks & tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: Voxt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache-dependency-path: Voxt/go.sum
+
+      - name: Resolve MyGo SQLite library metadata
+        id: sqlite
+        run: |
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite"
+          read -r url sum < <(jq -r '.libraries[0].files["linux-amd64"] | "\(.url) \(.sha256)"' "$dir/mygo-plugin.json")
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/voxt-linux-release/sqlite
+          key: mygo-sqlite-linux-amd64-${{ steps.sqlite.outputs.sha }}
+
+      - name: Fetch and verify libmygo-sqlite3.so
+        run: |
+          mkdir -p ~/.cache/voxt-linux-release/sqlite
+          lib=~/.cache/voxt-linux-release/sqlite/libmygo-sqlite3.so
+          if [[ ! -f "$lib" ]]; then
+            curl -fsSL --retry 3 -o "$lib" "${{ steps.sqlite.outputs.url }}"
+          fi
+          echo "${{ steps.sqlite.outputs.sha }}  $lib" | sha256sum -c -
+          echo "MYGO_SQLITE_LIBRARY=$lib" >> "$GITHUB_ENV"
+
+      - name: Fast checks (gofmt, mygo vet, archtest)
+        run: ./scripts/check.sh
+
+      - name: Verify vendored MyGo matches patches
+        run: ./scripts/vendor-mygo.sh --check
+
+      - name: Run Linux helper, HTTP API, omni, and core Go tests
+        run: |
+          CGO_ENABLED=0 go test -count=1 -timeout=10m \
+            ./helper-linux/... \
+            ./internal/httpapi/... \
+            ./internal/omni/... \
+            ./internal/macx/... \
+            ./internal/permission/... \
+            ./internal/secrets/... \
+            ./internal/i18n/... \
+            ./internal/settings/... \
+            ./internal/store/...
+
+      - name: Verify CUDA Python server syntax & mock protocol
+        working-directory: .
+        run: |
+          python3 -m py_compile sglang_omni/serve/voxt_cuda_server.py
+          python3 - <<'PY'
+          import json, subprocess, sys
+          p = subprocess.Popen(
+              [sys.executable, "sglang_omni/serve/voxt_cuda_server.py",
+               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          line = p.stdout.readline().strip()
+          msg = json.loads(line)
+          assert msg.get("event") == "ready" and msg.get("port", 0) > 0, f"unexpected ready: {line}"
+          p.stdin.write('{"command":"shutdown"}\n')
+          p.stdin.flush()
+          rc = p.wait(timeout=10)
+          assert rc == 0, f"server exited with {rc}: {p.stderr.read()}"
+          print("voxt_cuda_server.py mock ready/shutdown OK:", msg)
+          PY
+
+  release:
+    name: Build, verify & publish Linux release (amd64)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: Voxt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache-dependency-path: Voxt/go.sum
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/voxt-linux-v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#voxt-linux-v}"
+            should_publish="true"
+          else
+            version="${{ inputs.version }}"
+            if [[ -z "$version" ]]; then
+              version="$(jq -r '.version' mygo.json)-linux.${GITHUB_RUN_NUMBER}"
+            fi
+            version="${version#v}"
+            tag="voxt-linux-v${version}"
+            should_publish="${{ inputs.publish_release }}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
+          echo "Resolved Linux release: tag=$tag version=$version publish=$should_publish"
+
+      - name: Resolve MyGo SQLite library metadata
+        id: sqlite
+        run: |
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite"
+          read -r url sum < <(jq -r '.libraries[0].files["linux-amd64"] | "\(.url) \(.sha256)"' "$dir/mygo-plugin.json")
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/voxt-linux-release/sqlite
+          key: mygo-sqlite-linux-amd64-${{ steps.sqlite.outputs.sha }}
+
+      - name: Fetch and verify libmygo-sqlite3.so
+        run: |
+          mkdir -p ~/.cache/voxt-linux-release/sqlite
+          lib=~/.cache/voxt-linux-release/sqlite/libmygo-sqlite3.so
+          if [[ ! -f "$lib" ]]; then
+            curl -fsSL --retry 3 -o "$lib" "${{ steps.sqlite.outputs.url }}"
+          fi
+          echo "${{ steps.sqlite.outputs.sha }}  $lib" | sha256sum -c -
+          echo "MYGO_SQLITE_LIBRARY=$lib" >> "$GITHUB_ENV"
+
+      - name: Build Linux .deb and .tar.gz release packages
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-omni-cuda.sh scripts/build-linux.sh scripts/package-linux.sh
+          ./scripts/package-linux.sh \
+            --arch amd64 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --sqlite-lib "$MYGO_SQLITE_LIBRARY" \
+            --out "$RUNNER_TEMP/linux-release"
+          echo "RELEASE_DIR=$RUNNER_TEMP/linux-release" >> "$GITHUB_ENV"
+
+      - name: Verify checksums, install .deb, and run end-to-end smoke tests
+        working-directory: .
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          DEB="$RELEASE_DIR/voxt_${VERSION}_amd64.deb"
+          TAR="$RELEASE_DIR/Voxt-${VERSION}-linux-amd64.tar.gz"
+
+          echo "==> Checking SHA256SUMS"
+          (cd "$RELEASE_DIR" && sha256sum -c SHA256SUMS)
+
+          echo "==> Inspecting .deb metadata and contents"
+          dpkg-deb -I "$DEB"
+          dpkg-deb -c "$DEB"
+
+          echo "==> Installing .deb on Ubuntu 24.04 via apt-get"
+          sudo apt-get update
+          sudo apt-get install -y "$DEB"
+
+          echo "==> Verifying installed binary layout"
+          test -L /usr/bin/voxt
+          test -x /usr/lib/voxt/voxt
+          test -x /usr/lib/voxt/voxtnew-helper
+          test -f /usr/lib/voxt/libmygo-sqlite3.so
+          test -x /usr/lib/voxt/omni/bin/qwen3_asr_server
+          test -f /usr/share/applications/dev.hehehai.voxtnew.desktop
+
+          echo "==> Smoke testing installed voxtnew-helper protocol handshake"
+          helper_resp="$(printf '{"id":1,"method":"helper.hello","params":{"appVersion":"%s","protocol":1}}\n' "$VERSION" | timeout 10 /usr/lib/voxt/voxtnew-helper | head -1)"
+          echo "helper response: $helper_resp"
+          echo "$helper_resp" | jq -e '.ok == true' >/dev/null
+
+          echo "==> Smoke testing relocatable installed omni CUDA server wrapper (mock backend)"
+          python3 - <<'PY'
+          import json, subprocess
+          p = subprocess.Popen(
+              ["/usr/lib/voxt/omni/bin/qwen3_asr_server",
+               "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          line = p.stdout.readline().strip()
+          msg = json.loads(line)
+          assert msg.get("event") == "ready" and msg.get("port", 0) > 0, f"bad ready: {line}"
+          p.stdin.write('{"command":"shutdown"}\n')
+          p.stdin.flush()
+          rc = p.wait(timeout=10)
+          assert rc == 0, f"omni wrapper exited {rc}: {p.stderr.read()}"
+          print("installed omni wrapper OK:", msg)
+          PY
+
+          echo "==> Smoke testing installed /usr/bin/voxt serve (headless HTTP API + bundled SQLite)"
+          TMP_DATA="$(mktemp -d)"
+          # Unset MYGO_SQLITE_LIBRARY so we prove /usr/lib/voxt/libmygo-sqlite3.so is auto-discovered!
+          env -u MYGO_SQLITE_LIBRARY /usr/bin/voxt serve \
+            --listen 127.0.0.1:18769 \
+            --token ci-smoke-token \
+            --data-dir "$TMP_DATA" >"$TMP_DATA/serve.log" 2>&1 &
+          SERVE_PID=$!
+          trap 'kill "$SERVE_PID" 2>/dev/null || true; rm -rf "$TMP_DATA"' EXIT
+
+          for i in $(seq 1 40); do
+            if curl -fsS -H "Authorization: Bearer ci-smoke-token" http://127.0.0.1:18769/v1/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+
+          health_json="$(curl -fsS -H "Authorization: Bearer ci-smoke-token" http://127.0.0.1:18769/v1/health)"
+          echo "GET /v1/health (authorized): $health_json"
+          echo "$health_json" | jq -e '.ok == true' >/dev/null
+
+          unauth_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18769/v1/health)"
+          echo "GET /v1/health (unauthorized): HTTP $unauth_code"
+          test "$unauth_code" = "401"
+
+          kill "$SERVE_PID" && wait "$SERVE_PID" || true
+          trap - EXIT
+          rm -rf "$TMP_DATA"
+
+          echo "==> Verifying clean .deb removal"
+          sudo apt-get remove -y voxt
+          test ! -e /usr/bin/voxt
+
+          echo "==> Verifying portable .tar.gz extraction"
+          TAR_TEST="$(mktemp -d)"
+          tar -C "$TAR_TEST" -xzf "$TAR"
+          test -x "$TAR_TEST/Voxt-${VERSION}-linux-amd64/voxt"
+          test -x "$TAR_TEST/Voxt-${VERSION}-linux-amd64/voxtnew-helper"
+          test -f "$TAR_TEST/Voxt-${VERSION}-linux-amd64/libmygo-sqlite3.so"
+          test -x "$TAR_TEST/Voxt-${VERSION}-linux-amd64/install-user.sh"
+          rm -rf "$TAR_TEST"
+          echo "All Linux package smoke tests PASSED!"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Voxt-${{ steps.meta.outputs.version }}-linux-amd64
+          path: ${{ env.RELEASE_DIR }}/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ inputs.prerelease == true }}
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/linux-release-notes.md"
+          DEB_NAME="voxt_${VERSION}_amd64.deb"
+          TAR_NAME="Voxt-${VERSION}-linux-amd64.tar.gz"
+          cat > "$NOTES.tmpl" <<'EOF'
+          # Voxt v__VERSION__ for Linux (Ubuntu LTS Wayland + PipeWire + NVIDIA CUDA)
+
+          适用于 **Ubuntu 24.04 LTS / 22.04 LTS (x86_64)**，支持 GNOME Wayland 桌面环境、PipeWire 录音与会议音频回环、NVIDIA CUDA 本地语音识别（通过 `sglang-omni` / PyTorch CUDA），以及内置可选网络 HTTP API（含设置页可视化配置、请求审计日志、托盘状态提示与无头 `voxt serve` 模式）。
+
+          ---
+
+          ## 快速安装（推荐：Ubuntu / Debian `.deb` 安装包）
+
+          ```bash
+          # 1. 下载 .deb 安装包（或从下方 Assets 直接点击下载）
+          curl -fLO "https://github.com/__REPO__/releases/download/__TAG__/__DEB_NAME__"
+
+          # 2. 使用 apt 安装（会自动补齐 GTK3 / WebKitGTK / PipeWire / wl-clipboard 等系统依赖）
+          sudo apt update
+          sudo apt install -y "./__DEB_NAME__"
+
+          # 3. 启动桌面应用，或以无头 HTTP API 模式启动
+          voxt
+          # 或者无头服务模式：
+          # voxt serve --listen 127.0.0.1:18765 --token "your-secret-token"
+          ```
+
+          卸载方式：
+          ```bash
+          sudo apt remove voxt
+          ```
+
+          ---
+
+          ## 免 Root / 通用 Linux 安装（`.tar.gz` 绿色免安装包）
+
+          适合无 `sudo` 权限，或 Fedora / Arch 等其他 Linux 发行版：
+
+          ```bash
+          curl -fLO "https://github.com/__REPO__/releases/download/__TAG__/__TAR_NAME__"
+          tar -xzf "__TAR_NAME__"
+          cd "Voxt-__VERSION__-linux-amd64"
+
+          # 方式 A：直接原地运行（voxtnew-helper、libmygo-sqlite3.so、omni 全部自包含）
+          ./voxt
+
+          # 方式 B：一键安装到当前用户目录 ~/.local（含桌面启动器图标）
+          ./install-user.sh
+          ```
+
+          > 非 Ubuntu 发行版请确保已安装系统库：`gtk3`、`webkit2gtk-4.1`、`pipewire-pulse`、`wl-clipboard`、`libsecret`、`xdg-desktop-portal`、`python3`。
+
+          ---
+
+          ## 可选配置
+
+          ### 1. NVIDIA CUDA 本地语音识别后端
+
+          已内置自包含的 CUDA 语音服务端（`/usr/lib/voxt/omni/voxt_cuda_server.py`），支持两种运行方式：
+
+          - **方式 A：对接已运行的 `sglang-omni` CUDA 服务（推荐）**
+            ```bash
+            export VOXT_CUDA_BACKEND=sglang-proxy
+            export VOXT_CUDA_BACKEND_URL=http://127.0.0.1:8000
+            voxt
+            ```
+          - **方式 B：由 Voxt 直接托管本地 PyTorch CUDA / Silero VAD 进程**
+            ```bash
+            # 如使用独立 conda/venv 环境，可指定 Python 解释器：
+            export VOXT_CUDA_PYTHON=/path/to/venv/bin/python
+            export VOXT_CUDA_BACKEND=hf-cuda
+            voxt
+            ```
+
+          ### 2. 单修饰键按住说话（Push-to-Talk）与零弹窗 Wayland 粘贴（可选）
+
+          默认通过 `xdg-desktop-portal` GlobalShortcuts 即可工作；如需单键按住说话（如 Right Alt）或 `/dev/uinput` 直接粘贴，可一次性配置 `udev` 规则并重新登录桌面：
+
+          ```bash
+          sudo usermod -aG input "$USER"
+          sudo cp /usr/share/doc/voxt/99-voxt-uinput.rules /etc/udev/rules.d/99-voxt-uinput.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger
+          ```
+
+          ---
+
+          ## 文件与校验（SHA-256）
+
+          - `__DEB_NAME__` — Ubuntu / Debian x86_64 安装包（含桌面图标、`/usr/bin/voxt`、`voxtnew-helper`、`libmygo-sqlite3.so` 与 CUDA `omni` 运行时）
+          - `__TAR_NAME__` — 便携自包含压缩包（含 `install-user.sh`）
+          - `SHA256SUMS` — 全部发布文件的 SHA-256 校验值
+
+          ```bash
+          sha256sum -c SHA256SUMS
+          ```
+
+          Built from commit `__SHA__` by the **Voxt Linux Release** workflow on `ubuntu-24.04` (verified with live `.deb` installation, helper protocol handshake, CUDA runtime smoke test, and headless HTTP API check).
+          EOF
+          sed \
+            -e "s|__VERSION__|${VERSION}|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            -e "s|__TAG__|${TAG}|g" \
+            -e "s|__DEB_NAME__|${DEB_NAME}|g" \
+            -e "s|__TAR_NAME__|${TAR_NAME}|g" \
+            -e "s|__SHA__|${GITHUB_SHA}|g" \
+            "$NOTES.tmpl" > "$NOTES"
+
+          extra_flags=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            extra_flags+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "==> Updating existing GitHub Release $TAG"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Voxt v${VERSION} (Linux)" \
+              --notes-file "$NOTES" \
+              "${extra_flags[@]}"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RELEASE_DIR"/*
+          else
+            echo "==> Creating GitHub Release $TAG"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Voxt v${VERSION} (Linux)" \
+              --notes-file "$NOTES" \
+              "${extra_flags[@]}" \
+              "$RELEASE_DIR"/*
+          fi

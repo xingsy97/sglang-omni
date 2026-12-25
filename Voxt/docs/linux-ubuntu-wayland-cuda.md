@@ -19,6 +19,34 @@ This branch (`feat/linux-ubuntu-wayland-cuda`) adds Linux desktop and local NVID
    - Automatically maps Voxt's macOS MLX catalog repo names (`mlx-community/Qwen3-ASR-1.7B-8bit`, etc.) to official CUDA HuggingFace checkpoints (`Qwen/Qwen3-ASR-1.7B`, `openai/whisper-large-v3-turbo`, `OpenMOSS-Team/MOSS-Transcribe-Diarize`, etc.).
    - Supports direct PyTorch CUDA loading (`--backend hf-cuda`), proxying to a running `sglang-omni` CUDA server (`--backend sglang-proxy` / `VOXT_CUDA_BACKEND_URL`), or deterministic mock testing (`--backend mock`).
 
+## Quick Install (GitHub Release `.deb` / `.tar.gz`)
+
+### Option 1: Ubuntu / Debian `.deb` package (recommended)
+
+```bash
+# Download voxt_<version>_amd64.deb from GitHub Releases, then install with apt
+# so GTK3, WebKitGTK, PipeWire, wl-clipboard, and libsecret are resolved automatically:
+sudo apt update
+sudo apt install -y ./voxt_*_amd64.deb
+
+# Launch the desktop app (or find "Voxt" in GNOME Applications):
+voxt
+
+# Or run the headless HTTP API server without opening a GUI window:
+voxt serve --listen 127.0.0.1:18765 --token "your-secret-token"
+```
+
+Uninstall with `sudo apt remove voxt`.
+
+### Option 2: Portable `.tar.gz` bundle (no root required / any distro)
+
+```bash
+tar -xzf Voxt-*-linux-amd64.tar.gz
+cd Voxt-*-linux-amd64
+./voxt              # run directly in-place (helper, SQLite lib, and CUDA runtime are bundled)
+./install-user.sh   # or install into ~/.local with a GNOME desktop launcher
+```
+
 ## Ubuntu LTS System Prerequisites
 
 ```bash

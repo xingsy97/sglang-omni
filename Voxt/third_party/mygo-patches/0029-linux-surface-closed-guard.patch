@@ -1,0 +1,44 @@
+diff --git a/internal/linux/surface.go b/internal/linux/surface.go
+index dab43b68b..6b54ff644 100644
+--- a/internal/linux/surface.go
++++ b/internal/linux/surface.go
+@@ -313,7 +313,17 @@ func (s *surface) eventWindow() ptr {
+ }
+ 
+ func (s *surface) Size() (float64, float64, float64) {
+-	return float64(gtkWidgetGetAllocatedWidth(s.area)), float64(gtkWidgetGetAllocatedHeight(s.area)), float64(max(gtkWidgetGetScaleFactor(s.area), 1))
++	if s.area == 0 || s.w.closed {
++		return 0, 0, 1
++	}
++	return float64(gtkWidgetGetAllocatedWidth(s.area)), float64(gtkWidgetGetAllocatedHeight(s.area)), float64(s.scaleFactor())
++}
++
++func (s *surface) scaleFactor() int32 {
++	if s.area == 0 || s.w.closed {
++		return 1
++	}
++	return max(gtkWidgetGetScaleFactor(s.area), 1)
+ }
+ 
+ func (s *surface) RequestFrame() {
+@@ -339,7 +349,10 @@ func (s *surface) drawsGL() bool { return s.gl && gtkGLAreaGetError(s.area) == 0
+ // painted whole, and what it changed outside GTK's clip is repainted in
+ // the next frame.
+ func (s *surface) PresentDamage(pix []byte, stride, width, height int, damage []image.Rectangle) {
+-	scale := max(int(gtkWidgetGetScaleFactor(s.area)), 1)
++	if s.area == 0 || s.w.closed {
++		return
++	}
++	scale := int(s.scaleFactor())
+ 	// GTK takes the area to repaint in the coordinates of the widget's
+ 	// GdkWindow, whatever its documentation says: a GtkGLArea has none of
+ 	// its own, and its parent's starts above and left of it, by the title
+@@ -421,7 +434,7 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
+ 	}
+ 	const formatARGB32, operatorSource, operatorOver = 0, 1, 2 // premultiplied, native endian: BGRA
+ 	img := cairoImageSurfaceForData(&pix[0], formatARGB32, int32(width), int32(height), int32(stride))
+-	scale := float64(max(gtkWidgetGetScaleFactor(s.area), 1))
++	scale := float64(s.scaleFactor())
+ 	cairoSurfaceSetDeviceScale(img, scale, scale)
+ 	cairoSetSourceSurface(s.cr, img, 0, 0)
+ 	op := int32(operatorSource)

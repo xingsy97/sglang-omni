@@ -42,6 +42,6 @@ func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPr
 		KeepHistory:                input.Privacy.KeepHistory, KeepAudio: input.Privacy.KeepAudio, KeepAudioEnabled: input.Privacy.KeepHistory,
 		SessionsOn: input.SessionsOn,
 		LogText:    input.Privacy.LogText, ClearHistoryAsk: input.ClearHistoryAsk, HistoryAccess: input.HistoryAccess,
-		HTTPAPI:    input.HTTPAPI,
+		HTTPAPI: input.HTTPAPI,
 	}
 }
