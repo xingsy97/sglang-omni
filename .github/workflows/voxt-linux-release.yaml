@@ -372,7 +372,9 @@ jobs:
           echo "==> Smoke testing strict SHA-256 hash-verified voxt-setup-cuda --cpu end-to-end on Ubuntu 24.04 (py312)"
           sudo apt-get install -y python3-venv
           STRICT_VENV="$(mktemp -d)/cuda-venv"
-          /usr/bin/voxt-setup-cuda --cpu --venv "$STRICT_VENV"
+          # Pre-create an empty directory to verify --clear replaces it non-interactively (stdin closed)
+          mkdir -p "$STRICT_VENV"
+          /usr/bin/voxt-setup-cuda --cpu --venv "$STRICT_VENV" </dev/null
           "$STRICT_VENV/bin/python" -m pip check
           "$STRICT_VENV/bin/python" -c 'import torch, torchaudio, transformers, accelerate, soundfile, numpy, qwen_asr, silero_vad; print("LIVE LOCKFILE IMPORT OK:", torch.__version__, transformers.__version__)'
           # Verify resolve-python.sh auto-discovers the newly created strict venv
@@ -513,6 +515,10 @@ jobs:
             voxt-setup-cuda          # 自动识别 NVIDIA GPU / CUDA 版本并安装 PyTorch + qwen-asr + transformers
             voxt-setup-cuda --check  # 查看当前自动选中的 Python / PyTorch / GPU 状态
             voxt
+            ```
+            网络较慢或 `pypi.nvidia.com` 易超时时，脚本已内置默认 `UV_CONCURRENT_DOWNLOADS=2`、`UV_HTTP_TIMEOUT=300`、`UV_HTTP_RETRIES=10`、自动选用 Python 3.12 且支持零信任镜像加速（仍强制 SHA-256 哈希校验）：
+            ```bash
+            voxt-setup-cuda --pypi-mirror https://pypi.tuna.tsinghua.edu.cn/simple
             ```
             > **供应链安全加固**：`voxt-setup-cuda` 默认严格使用随包附带的 **单源 SHA-256 锁定文件**（`/usr/lib/voxt/omni/locks/*.lock`，覆盖 Ubuntu 24.04 Python 3.12 与 Ubuntu 22.04 Python 3.10 的 `cu128`/`cu126`/`cu124`/`cpu`），强制启用 `--require-hashes --only-binary=:all: --no-deps`，禁止执行任意 `setup.py` 源码构建、禁止跨索引混装（`--extra-index-url`），且 HuggingFace 模型下载默认锁定到经校验的 40 位 Git Commit SHA 并最小化 `trust_remote_code`。
           - **方式 B：复用本机已有的 conda / venv PyTorch CUDA 环境**

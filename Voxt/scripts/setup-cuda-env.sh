@@ -5,21 +5,25 @@ set -euo pipefail
 # Creates ~/.local/share/voxt/cuda-venv (automatically discovered by Voxt's
 # omni/bin/* wrappers without needing any environment variables).
 #
-# Supply-chain security defaults:
+# Supply-chain security & reliability defaults:
 #   - Exact version + SHA-256 hash verification (--require-hashes)
 #   - Prebuilt binary wheels only (--only-binary :all:; no setup.py execution)
 #   - Transitive resolution disabled at install time (--no-deps)
 #   - Strict single-index isolation (PyTorch index ONLY for torch lockfile;
 #     PyPI index ONLY for ASR lockfile; ambient EXTRA_INDEX_URL stripped)
+#   - Zero-trust mirror support (--torch-mirror / --pypi-mirror keep --require-hashes)
+#   - Resilient network defaults (UV_CONCURRENT_DOWNLOADS=2, timeout=300s, retries=10)
+#   - Automatic Python 3.12 selection when --python is omitted; non-interactive --clear
 #   - Fail-closed if no matching lockfile exists unless --allow-unpinned is set
 
 VENV_DIR="${VOXT_CUDA_VENV:-${XDG_DATA_HOME:-$HOME/.local/share}/voxt/cuda-venv}"
 FORCE_CPU=false
 CUDA_VARIANT=""
-CUDA_INDEX=""
+TORCH_MIRROR=""
+PYPI_MIRROR="https://pypi.org/simple"
 CHECK_ONLY=false
 ALLOW_UNPINNED=false
-PYTHON_BASE="${VOXT_SETUP_PYTHON:-python3}"
+PYTHON_BASE="${VOXT_SETUP_PYTHON:-}"
 
 usage() {
   cat <<'EOF'
@@ -33,13 +37,20 @@ By default, installs strictly from bundled SHA-256-pinned lockfiles with:
 
 Options:
   --venv <dir>            Target virtualenv directory (default: ~/.local/share/voxt/cuda-venv)
-  --python <bin>          Base Python interpreter for creating the venv (default: python3)
+  --python <bin|ver>      Base Python interpreter or version (default: auto-select 3.12 for lockfile match)
   --cuda-variant <name>   Explicit lockfile variant: cu128 | cu126 | cu124 | cpu
-  --cuda-index <url>      Custom PyTorch wheel index URL (requires --allow-unpinned)
+  --torch-mirror <url>    PyTorch wheel index/mirror URL (still strictly verified by SHA-256)
+  --pypi-mirror <url>     PyPI simple index/mirror URL (still strictly verified by SHA-256)
+  --cuda-index <url>      Alias for --torch-mirror
   --cpu                   Install CPU-only PyTorch instead of NVIDIA CUDA wheels
   --allow-unpinned        Allow falling back to unpinned install if no matching lockfile exists
   --check                 Only check which Python/PyTorch/CUDA environment Voxt will use
   -h, --help              Show this help message
+
+Environment overrides:
+  UV_CONCURRENT_DOWNLOADS (default: 2)
+  UV_HTTP_TIMEOUT         (default: 300)
+  UV_HTTP_RETRIES         (default: 10)
 EOF
 }
 
@@ -57,8 +68,12 @@ while [[ $# -gt 0 ]]; do
       CUDA_VARIANT="$2"
       shift 2
       ;;
-    --cuda-index)
-      CUDA_INDEX="$2"
+    --torch-mirror|--cuda-index)
+      TORCH_MIRROR="$2"
+      shift 2
+      ;;
+    --pypi-mirror)
+      PYPI_MIRROR="$2"
       shift 2
       ;;
     --cpu)
@@ -134,6 +149,15 @@ detect_variant() {
     echo "${CUDA_VARIANT}"
     return
   fi
+  # If a custom --torch-mirror/--cuda-index ends with /cuXYZ or /cpu, respect it.
+  if [[ -n "${TORCH_MIRROR}" ]]; then
+    local tail="${TORCH_MIRROR%/}"
+    tail="${tail##*/}"
+    if [[ "${tail}" =~ ^(cu[0-9]+|cpu)$ ]]; then
+      echo "${tail}"
+      return
+    fi
+  fi
   if [[ "${FORCE_CPU}" == "true" ]]; then
     echo "cpu"
     return
@@ -159,24 +183,55 @@ detect_variant() {
 }
 
 VARIANT="$(detect_variant)"
-if [[ -n "${CUDA_INDEX}" ]]; then
-  TORCH_INDEX="${CUDA_INDEX}"
+if [[ -n "${TORCH_MIRROR}" ]]; then
+  TORCH_INDEX="${TORCH_MIRROR}"
 else
   TORCH_INDEX="https://download.pytorch.org/whl/${VARIANT}"
 fi
 
-echo "==> Target runtime virtualenv: ${VENV_DIR}"
-echo "==> PyTorch wheel variant    : ${VARIANT} (${TORCH_INDEX})"
-
-mkdir -p "$(dirname "${VENV_DIR}")"
+# Resilient network defaults (avoid saturating pypi.nvidia.com with 50 parallel giant wheels).
+export UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-2}"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-300}"
+export UV_HTTP_RETRIES="${UV_HTTP_RETRIES:-10}"
+PIP_TIMEOUT="${VOXT_PIP_TIMEOUT:-300}"
+PIP_RETRIES="${VOXT_PIP_RETRIES:-10}"
 
 USE_UV=false
 if command -v uv >/dev/null 2>&1; then
   USE_UV=true
-  echo "==> Creating virtualenv with uv"
-  uv venv --python "${PYTHON_BASE}" "${VENV_DIR}"
+fi
+
+# Auto-select a lockfile-supported Python (prefer 3.12, then 3.10) when --python is omitted,
+# so hosts whose default `python3` is 3.13+ still hit strict SHA-256 lockfiles cleanly.
+if [[ -z "${PYTHON_BASE}" ]]; then
+  if [[ "${USE_UV}" == "true" ]]; then
+    PYTHON_BASE="3.12"
+  elif command -v python3.12 >/dev/null 2>&1; then
+    PYTHON_BASE="python3.12"
+  elif [[ -x "/usr/bin/python3.12" ]]; then
+    PYTHON_BASE="/usr/bin/python3.12"
+  elif command -v python3.10 >/dev/null 2>&1; then
+    PYTHON_BASE="python3.10"
+  elif [[ -x "/usr/bin/python3.10" ]]; then
+    PYTHON_BASE="/usr/bin/python3.10"
+  else
+    PYTHON_BASE="python3"
+  fi
+fi
+
+echo "==> Target runtime virtualenv: ${VENV_DIR}"
+echo "==> Python selector          : ${PYTHON_BASE}"
+echo "==> PyTorch wheel variant    : ${VARIANT} (${TORCH_INDEX})"
+echo "==> PyPI wheel index         : ${PYPI_MIRROR}"
+echo "==> Download policy          : concurrency=${UV_CONCURRENT_DOWNLOADS}, timeout=${UV_HTTP_TIMEOUT}s, retries=${UV_HTTP_RETRIES}"
+
+mkdir -p "$(dirname "${VENV_DIR}")"
+
+if [[ "${USE_UV}" == "true" ]]; then
+  echo "==> Creating virtualenv with uv (--clear)"
+  uv venv --clear --python "${PYTHON_BASE}" "${VENV_DIR}"
 else
-  if ! "${PYTHON_BASE}" -m venv "${VENV_DIR}" 2>/dev/null; then
+  if ! "${PYTHON_BASE}" -m venv --clear "${VENV_DIR}" 2>/dev/null; then
     echo "error: failed to create Python virtualenv with '${PYTHON_BASE} -m venv'." >&2
     echo "On Ubuntu/Debian, install python3-venv first:  sudo apt install -y python3-venv" >&2
     exit 1
@@ -189,7 +244,7 @@ HOST_ARCH="$(uname -m)"
 
 TORCH_LOCK=""
 ASR_LOCK=""
-if [[ -z "${CUDA_INDEX}" && "${HOST_ARCH}" == "x86_64" && -n "${LOCKS_DIR}" ]]; then
+if [[ "${HOST_ARCH}" == "x86_64" && -n "${LOCKS_DIR}" ]]; then
   if [[ -f "${LOCKS_DIR}/torch-${VARIANT}-${PY_TAG}.lock" && -f "${LOCKS_DIR}/asr-pypi-${PY_TAG}.lock" ]]; then
     TORCH_LOCK="${LOCKS_DIR}/torch-${VARIANT}-${PY_TAG}.lock"
     ASR_LOCK="${LOCKS_DIR}/asr-pypi-${PY_TAG}.lock"
@@ -214,6 +269,8 @@ install_locked() {
       "${VENV_PY}" -m pip install \
       --no-input \
       --disable-pip-version-check \
+      --timeout "${PIP_TIMEOUT}" \
+      --retries "${PIP_RETRIES}" \
       --index-url "${index_url}" \
       --require-hashes \
       --only-binary :all: \
@@ -225,12 +282,12 @@ install_locked() {
 if [[ -n "${TORCH_LOCK}" && -n "${ASR_LOCK}" ]]; then
   echo "==> Supply-chain policy      : STRICT (--require-hashes --only-binary=:all: --no-deps, single-index isolated)"
   install_locked "${TORCH_INDEX}" "${TORCH_LOCK}"
-  install_locked "https://pypi.org/simple" "${ASR_LOCK}"
+  install_locked "${PYPI_MIRROR}" "${ASR_LOCK}"
 else
   if [[ "${ALLOW_UNPINNED}" != "true" ]]; then
-    echo "error: no bundled SHA-256 lockfile matches arch=${HOST_ARCH}, python=${PY_TAG}, variant=${VARIANT}, custom_index=${CUDA_INDEX:-none}." >&2
+    echo "error: no bundled SHA-256 lockfile matches arch=${HOST_ARCH}, python=${PY_TAG}, variant=${VARIANT}." >&2
     echo "Supported SHA-256-locked platforms: Linux x86_64 with Python 3.12 (Ubuntu 24.04) or Python 3.10 (Ubuntu 22.04), variants: cu128, cu126, cu124, cpu." >&2
-    echo "Recommended: re-run with '--python python3.12' (or python3.10) to keep strict SHA-256 verification." >&2
+    echo "Recommended: re-run with '--python 3.12' (or '--python python3.10') to keep strict SHA-256 verification." >&2
     echo "If you intentionally want to bypass lockfile verification, pass '--allow-unpinned'." >&2
     exit 1
   fi
@@ -239,12 +296,12 @@ else
     env -u PIP_EXTRA_INDEX_URL -u UV_EXTRA_INDEX_URL \
       uv pip install --python "${VENV_PY}" --only-binary :all: --index-url "${TORCH_INDEX}" torch torchaudio
     env -u PIP_EXTRA_INDEX_URL -u UV_EXTRA_INDEX_URL \
-      uv pip install --python "${VENV_PY}" --only-binary :all: --index-url https://pypi.org/simple -U transformers accelerate soundfile numpy qwen-asr silero-vad
+      uv pip install --python "${VENV_PY}" --only-binary :all: --index-url "${PYPI_MIRROR}" -U transformers accelerate soundfile numpy qwen-asr silero-vad
   else
     env -u PIP_EXTRA_INDEX_URL -u UV_EXTRA_INDEX_URL \
-      "${VENV_PY}" -m pip install --only-binary :all: --index-url "${TORCH_INDEX}" torch torchaudio
+      "${VENV_PY}" -m pip install --timeout "${PIP_TIMEOUT}" --retries "${PIP_RETRIES}" --only-binary :all: --index-url "${TORCH_INDEX}" torch torchaudio
     env -u PIP_EXTRA_INDEX_URL -u UV_EXTRA_INDEX_URL \
-      "${VENV_PY}" -m pip install --only-binary :all: --index-url https://pypi.org/simple -U transformers accelerate soundfile numpy qwen-asr silero-vad
+      "${VENV_PY}" -m pip install --timeout "${PIP_TIMEOUT}" --retries "${PIP_RETRIES}" --only-binary :all: --index-url "${PYPI_MIRROR}" -U transformers accelerate soundfile numpy qwen-asr silero-vad
   fi
 fi
 
