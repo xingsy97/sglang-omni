@@ -29,6 +29,10 @@ This branch (`feat/linux-ubuntu-wayland-cuda`) adds Linux desktop and local NVID
 sudo apt update
 sudo apt install -y ./voxt_*_amd64.deb
 
+# One-time setup for local NVIDIA CUDA speech models (installs isolated PyTorch +
+# qwen-asr + transformers into ~/.local/share/voxt/cuda-venv; auto-discovered by Voxt):
+voxt-setup-cuda
+
 # Launch the desktop app (or find "Voxt" in GNOME Applications):
 voxt
 

@@ -39,6 +39,7 @@ import base64
 import json
 import math
 import os
+import re
 import socket
 import struct
 import sys
@@ -63,7 +64,6 @@ MLX_TO_CUDA_REPOS: dict[str, str] = {
     "mlx-community/SenseVoiceSmall": "FunAudioLLM/SenseVoiceSmall",
     "beshkenadze/cohere-transcribe-03-2026-mlx-fp16": "CohereLabs/cohere-transcribe-03-2026",
     "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit": "nvidia/nemotron-speech-streaming-en-0.6b",
-    "OpenMOSS-Team/MOSS-Transcribe-Diarize": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
     "mlx-community/silero-vad-v6": "snakers4/silero-vad",
 }
 
@@ -161,6 +161,41 @@ class SpeechBackend:
         return 0.9 if float32_rms(float32_chunk) >= 0.02 else 0.05
 
 
+_MOSS_SEG_RE = re.compile(
+    r"\[(\d+(?:\.\d+)?)\]\[([A-Za-z0-9_]+)\](.*?)\[(\d+(?:\.\d+)?)\]",
+    re.DOTALL,
+)
+
+
+def parse_moss_segments(raw_text: str) -> tuple[str, list[dict[str, Any]] | None]:
+    """Parse MOSS-Transcribe-Diarize '[start][S01]text[end]' output into segments."""
+    matches = list(_MOSS_SEG_RE.finditer(raw_text or ""))
+    if not matches:
+        return (raw_text or "").strip(), None
+    segments: list[dict[str, Any]] = []
+    plain_parts: list[str] = []
+    for m in matches:
+        start_s = float(m.group(1))
+        speaker = m.group(2).strip()
+        text = m.group(3).strip()
+        end_s = float(m.group(4))
+        if not text:
+            continue
+        segments.append(
+            {"start": start_s, "end": max(end_s, start_s), "speaker": speaker, "text": text}
+        )
+        plain_parts.append(text)
+    if not segments:
+        return (raw_text or "").strip(), None
+    return "\n".join(plain_parts), segments
+
+
+class SileroFallbackVADBackend(SpeechBackend):
+    """Pure-Python RMS VAD fallback when torch/silero_vad is not installed."""
+
+    pass
+
+
 class MockBackend(SpeechBackend):
     """Deterministic zero-GPU backend for CI and non-GPU Linux verification."""
 
@@ -229,18 +264,41 @@ class SGLangOmniProxyBackend(SpeechBackend):
 
 
 class TorchCudaBackend(SpeechBackend):
-    """Loads Silero VAD or HuggingFace/sglang-omni ASR models directly on NVIDIA CUDA."""
+    """Loads Silero VAD, Qwen3-ASR, MOSS-Transcribe-Diarize, or Whisper on CUDA (or CPU fallback)."""
 
     def __init__(self, model_name: str, model_kind: str) -> None:
         super().__init__(model_name, model_kind)
-        import torch  # type: ignore
+        try:
+            import torch  # type: ignore
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "PyTorch (torch) is not installed in the active Python environment "
+                f"({sys.executable}). Run 'voxt-setup-cuda' in a terminal to install "
+                "Voxt's isolated CUDA speech runtime (~/.local/share/voxt/cuda-venv), "
+                "or set VOXT_CUDA_PYTHON=/path/to/python, "
+                "or set VOXT_CUDA_BACKEND_URL=http://127.0.0.1:8000 for an existing sglang-omni server."
+            ) from exc
 
-        if not torch.cuda.is_available():
-            raise RuntimeError("NVIDIA CUDA is not available on this host (use --backend mock for CPU tests)")
         self._torch = torch
-        self._device = "cuda:0"
+        if torch.cuda.is_available():
+            self._device = "cuda:0"
+            bf16_ok = getattr(torch.cuda, "is_bf16_supported", lambda: False)()
+            self._dtype = torch.bfloat16 if bf16_ok else torch.float16
+        else:
+            self._device = "cpu"
+            self._dtype = torch.float32
+            print(
+                "voxt_cuda_server: NVIDIA CUDA unavailable; falling back to CPU float32",
+                file=sys.stderr,
+                flush=True,
+            )
+
         self._vad_model = None
         self._asr_pipe = None
+        self._qwen_model = None
+        self._moss_model = None
+        self._moss_processor = None
+
         if model_kind == "silero_vad":
             try:
                 from silero_vad import load_silero_vad  # type: ignore
@@ -248,16 +306,166 @@ class TorchCudaBackend(SpeechBackend):
                 self._vad_model = load_silero_vad().to(self._device)
             except Exception:
                 self._vad_model = None
-        else:
-            from transformers import pipeline  # type: ignore
-
-            self._asr_pipe = pipeline(
-                "automatic-speech-recognition",
-                model=model_name,
-                device=self._device,
-                torch_dtype=torch.bfloat16,
+        elif model_kind == "qwen3_asr":
+            try:
+                from qwen_asr import Qwen3ASRModel  # type: ignore
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    "qwen-asr package is required for Qwen3-ASR models "
+                    f"(python: {sys.executable}). Run 'voxt-setup-cuda' or 'pip install -U qwen-asr'."
+                ) from exc
+            self._qwen_model = Qwen3ASRModel.from_pretrained(
+                model_name,
+                dtype=self._dtype,
+                device_map=self._device,
+                max_inference_batch_size=8,
+                max_new_tokens=512,
+            )
+        elif model_kind == "moss_transcribe_diarize":
+            try:
+                from transformers import AutoModelForCausalLM, AutoProcessor  # type: ignore
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    "transformers package is required for MOSS-Transcribe-Diarize "
+                    f"(python: {sys.executable}). Run 'voxt-setup-cuda' or 'pip install -U transformers soundfile'."
+                ) from exc
+            self._moss_processor = AutoProcessor.from_pretrained(
+                model_name,
                 trust_remote_code=True,
             )
+            self._moss_model = (
+                AutoModelForCausalLM.from_pretrained(
+                    model_name,
+                    trust_remote_code=True,
+                    dtype=self._dtype,
+                    attn_implementation="sdpa",
+                )
+                .to(self._device)
+                .eval()
+            )
+        else:
+            try:
+                from transformers import pipeline  # type: ignore
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    "transformers package is required for local speech models "
+                    f"(python: {sys.executable}). Run 'voxt-setup-cuda' or 'pip install -U transformers soundfile'."
+                ) from exc
+
+            try:
+                self._asr_pipe = pipeline(
+                    "automatic-speech-recognition",
+                    model=model_name,
+                    device=self._device,
+                    dtype=self._dtype,
+                    trust_remote_code=True,
+                )
+            except TypeError:
+                self._asr_pipe = pipeline(
+                    "automatic-speech-recognition",
+                    model=model_name,
+                    device=self._device,
+                    torch_dtype=self._dtype,
+                    trust_remote_code=True,
+                )
+
+    def _transcribe_moss(self, wav_path: str, language: str, prompt: str) -> TranscriptionResult:
+        try:
+            from moss_transcribe_diarize import parse_transcript  # type: ignore
+            from moss_transcribe_diarize.inference_utils import (  # type: ignore
+                build_transcription_messages,
+                generate_transcription,
+            )
+
+            messages = build_transcription_messages(wav_path)
+            result = generate_transcription(
+                self._moss_model,
+                self._moss_processor,
+                messages,
+                max_new_tokens=4096,
+                do_sample=False,
+                device=self._torch.device(self._device),
+                dtype=self._dtype,
+            )
+            raw = (result.get("text") or "").strip() if isinstance(result, dict) else str(result)
+            parsed = list(parse_transcript(raw))
+            if parsed:
+                segs = [
+                    {
+                        "start": float(seg.start),
+                        "end": float(seg.end),
+                        "speaker": str(seg.speaker),
+                        "text": str(seg.text).strip(),
+                    }
+                    for seg in parsed
+                    if str(seg.text).strip()
+                ]
+                text = "\n".join(s["text"] for s in segs)
+                return TranscriptionResult(
+                    text=text,
+                    language=language or "Chinese",
+                    token_count=max(len(text.split()), 1),
+                    segments=segs or None,
+                )
+            text, segs = parse_moss_segments(raw)
+            return TranscriptionResult(
+                text=text,
+                language=language or "Chinese",
+                token_count=max(len(text.split()), 1),
+                segments=segs,
+            )
+        except ModuleNotFoundError:
+            pass
+
+        import numpy as np  # type: ignore
+        import wave
+
+        with wave.open(wav_path, "rb") as wf:
+            sr = wf.getframerate()
+            nch = wf.getnchannels()
+            raw_pcm = wf.readframes(wf.getnframes())
+        audio = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if nch > 1:
+            audio = audio.reshape(-1, nch).mean(axis=1)
+
+        default_prompt = (
+            "请将音频转写为文本，每一段需以起始时间戳和说话人编号（[S01]、[S02]、[S03]…）开头，"
+            "正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。"
+        )
+        if prompt:
+            default_prompt = f"{default_prompt}热词提示：{prompt}"
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "audio", "audio": wav_path},
+                    {"type": "text", "text": default_prompt},
+                ],
+            }
+        ]
+        rendered = self._moss_processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self._moss_processor(
+            text=[rendered], audio=[audio], sampling_rate=sr, return_tensors="pt"
+        )
+        inputs = {
+            k: (v.to(self._device, dtype=self._dtype) if hasattr(v, "is_floating_point") and v.is_floating_point() else v.to(self._device))
+            for k, v in inputs.items()
+            if hasattr(v, "to")
+        }
+        input_len = inputs["input_ids"].shape[-1] if "input_ids" in inputs else 0
+        with self._torch.no_grad():
+            out_ids = self._moss_model.generate(**inputs, max_new_tokens=4096, do_sample=False)
+        gen_ids = out_ids[:, input_len:] if input_len else out_ids
+        raw = self._moss_processor.batch_decode(gen_ids, skip_special_tokens=True)[0].strip()
+        text, segs = parse_moss_segments(raw)
+        return TranscriptionResult(
+            text=text,
+            language=language or "Chinese",
+            token_count=max(len(text.split()), 1),
+            segments=segs,
+        )
 
     def transcribe_wav(
         self, wav_bytes: bytes, language: str = "", prompt: str = ""
@@ -265,6 +473,21 @@ class TorchCudaBackend(SpeechBackend):
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
             tmp.write(wav_bytes)
             tmp.flush()
+            if self._qwen_model is not None:
+                results = self._qwen_model.transcribe(
+                    audio=tmp.name,
+                    language=language or None,
+                )
+                first = results[0] if results else None
+                text = (getattr(first, "text", "") or "").strip() if first is not None else ""
+                lang = (getattr(first, "language", "") or language or "Chinese").strip()
+                return TranscriptionResult(
+                    text=text,
+                    language=lang,
+                    token_count=max(len(text.split()), 1),
+                )
+            if self._moss_model is not None and self._moss_processor is not None:
+                return self._transcribe_moss(tmp.name, language, prompt)
             kwargs: dict[str, Any] = {}
             if language:
                 kwargs["generate_kwargs"] = {"language": language}
@@ -301,6 +524,16 @@ def build_backend(backend_name: str, model_dir: str, model_kind: str, backend_ur
             raise RuntimeError("sglang-proxy backend requires --backend-url or VOXT_CUDA_BACKEND_URL")
         return SGLangOmniProxyBackend(model_id, model_kind, url)
     if mode in ("hf-cuda", "auto"):
+        if model_kind == "silero_vad":
+            try:
+                return TorchCudaBackend(model_id, model_kind)
+            except Exception as exc:
+                print(
+                    f"voxt_cuda_server: silero_vad using built-in RMS fallback ({exc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return SileroFallbackVADBackend(model_id, model_kind)
         return TorchCudaBackend(model_id, model_kind)
     raise ValueError(f"unknown backend {mode!r}")
 

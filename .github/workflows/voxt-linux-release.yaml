@@ -99,12 +99,32 @@ jobs:
             ./internal/settings/... \
             ./internal/store/...
 
-      - name: Verify CUDA Python server syntax & mock protocol
+      - name: Verify CUDA Python server syntax, unit tests & mock protocol
         working-directory: .
         run: |
           python3 -m py_compile sglang_omni/serve/voxt_cuda_server.py
           python3 - <<'PY'
-          import json, subprocess, sys
+          import importlib.util, json, subprocess, sys, tempfile
+          from pathlib import Path
+
+          # 1. Unit tests for resolve_cuda_model_id and MOSS segment parser
+          spec = importlib.util.spec_from_file_location("voxt_cuda_server", "sglang_omni/serve/voxt_cuda_server.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+
+          assert mod.resolve_cuda_model_id("/cache/models--mlx-community--Qwen3-ASR-1.7B-8bit/snapshots/abc", "qwen3_asr") == "Qwen/Qwen3-ASR-1.7B"
+          with tempfile.TemporaryDirectory() as d:
+              (Path(d) / "config.json").write_text("{}")
+              # Local non-MLX PyTorch model (e.g. MOSS-Transcribe-Diarize downloaded by Voxt) must load from disk directly
+              assert mod.resolve_cuda_model_id(d, "moss_transcribe_diarize") == d
+
+          raw = "[0.48][S01]Welcome everyone[1.66][2.10][S02]Ready to start[3.80]"
+          text, segs = mod.parse_moss_segments(raw)
+          assert text == "Welcome everyone\nReady to start", f"unexpected text: {text!r}"
+          assert segs is not None and len(segs) == 2 and segs[0]["speaker"] == "S01" and segs[1]["speaker"] == "S02", segs
+          print("Unit tests (resolve_cuda_model_id + parse_moss_segments) OK")
+
+          # 2. Supervised mock ready/shutdown protocol
           p = subprocess.Popen(
               [sys.executable, "sglang_omni/serve/voxt_cuda_server.py",
                "--supervised", "--backend", "mock", "--host", "127.0.0.1", "--port", "0",
@@ -217,10 +237,14 @@ jobs:
 
           echo "==> Verifying installed binary layout"
           test -L /usr/bin/voxt
+          test -L /usr/bin/voxt-setup-cuda
+          test -x /usr/bin/voxt-setup-cuda
           test -x /usr/lib/voxt/voxt
           test -x /usr/lib/voxt/voxtnew-helper
           test -f /usr/lib/voxt/libmygo-sqlite3.so
           test -x /usr/lib/voxt/omni/bin/qwen3_asr_server
+          test -x /usr/lib/voxt/omni/resolve-python.sh
+          test -x /usr/lib/voxt/omni/setup-cuda-env.sh
           test -f /usr/share/applications/dev.hehehai.voxtnew.desktop
 
           echo "==> Smoke testing installed voxtnew-helper protocol handshake"
@@ -247,6 +271,62 @@ jobs:
           assert rc == 0, f"omni wrapper exited {rc}: {p.stderr.read()}"
           print("installed omni wrapper OK:", msg)
           PY
+
+          echo "==> Smoke testing default --backend auto behavior without torch (Silero VAD fallback + actionable ASR guidance)"
+          /usr/bin/voxt-setup-cuda --help >/dev/null
+          /usr/bin/voxt-setup-cuda --check
+          python3 - <<'PY'
+          import json, subprocess
+
+          # Silero VAD must start cleanly even without torch (uses built-in RMS fallback)
+          p = subprocess.Popen(
+              ["/usr/lib/voxt/omni/bin/silero_vad_server",
+               "--supervised", "--host", "127.0.0.1", "--port", "0",
+               "--model-directory", "/tmp", "--model-kind", "silero_vad"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          line = p.stdout.readline().strip()
+          assert line, f"silero_vad empty stdout; stderr={p.stderr.read()}"
+          msg = json.loads(line)
+          assert msg.get("event") == "ready", f"silero_vad failed without torch: {line}"
+          p.stdin.write('{"command":"shutdown"}\n')
+          p.stdin.flush()
+          assert p.wait(timeout=10) == 0
+          print("silero_vad auto fallback OK:", msg)
+
+          # ASR model without torch must emit actionable voxt-setup-cuda guidance (not raw 'No module named torch')
+          p2 = subprocess.run(
+              ["/usr/lib/voxt/omni/bin/qwen3_asr_server",
+               "--supervised", "--host", "127.0.0.1", "--port", "0",
+               "--model-directory", "/tmp", "--model-kind", "qwen3_asr"],
+              input="", capture_output=True, text=True, timeout=15
+          )
+          assert p2.returncode != 0, "expected non-zero exit when torch is missing"
+          fail_msg = json.loads(p2.stdout.strip().splitlines()[0])
+          assert fail_msg.get("event") == "failed"
+          assert "voxt-setup-cuda" in fail_msg.get("reason", ""), f"missing actionable guidance: {fail_msg}"
+          print("ASR missing-torch guidance OK:", fail_msg["reason"])
+          PY
+
+          echo "==> Smoke testing resolve-python.sh auto-discovery of ~/.local/share/voxt/cuda-venv and conda envs"
+          FAKE_HOME="$(mktemp -d)"
+          FAKE_VENV="$FAKE_HOME/.local/share/voxt/cuda-venv"
+          mkdir -p "$FAKE_VENV/bin" "$FAKE_VENV/lib/python3.12/site-packages/torch"
+          cat > "$FAKE_VENV/lib/python3.12/site-packages/torch/__init__.py" <<'EOF'
+          class cuda:
+              @staticmethod
+              def is_available():
+                  return True
+          EOF
+          cat > "$FAKE_VENV/bin/python" <<EOF
+          #!/usr/bin/env bash
+          PYTHONPATH="$FAKE_VENV/lib/python3.12/site-packages" exec python3 "\$@"
+          EOF
+          chmod +x "$FAKE_VENV/bin/python"
+          discovered="$(HOME="$FAKE_HOME" XDG_DATA_HOME="$FAKE_HOME/.local/share" /usr/lib/voxt/omni/resolve-python.sh)"
+          echo "resolve-python.sh discovered: $discovered"
+          test "$discovered" = "$FAKE_VENV/bin/python"
+          rm -rf "$FAKE_HOME"
 
           echo "==> Smoke testing installed /usr/bin/voxt serve (headless HTTP API + bundled SQLite)"
           TMP_DATA="$(mktemp -d)"
@@ -332,7 +412,12 @@ jobs:
           sudo apt update
           sudo apt install -y "./__DEB_NAME__"
 
-          # 3. 启动桌面应用，或以无头 HTTP API 模式启动
+          # 3. 首次安装本地 NVIDIA CUDA 语音模型运行环境（自动创建独立虚拟环境 ~/.local/share/voxt/cuda-venv）
+          #    若机器已有含 PyTorch CUDA 的 conda/venv 环境，Voxt 也会自动发现并优先使用；
+          #    可通过 `voxt-setup-cuda --check` 先查看当前检测结果。
+          voxt-setup-cuda
+
+          # 4. 启动桌面应用，或以无头 HTTP API 模式启动
           voxt
           # 或者无头服务模式：
           # voxt serve --listen 127.0.0.1:18765 --token "your-secret-token"
@@ -369,19 +454,24 @@ jobs:
 
           ### 1. NVIDIA CUDA 本地语音识别后端
 
-          已内置自包含的 CUDA 语音服务端（`/usr/lib/voxt/omni/voxt_cuda_server.py`），支持两种运行方式：
+          已内置自包含的 CUDA 语音服务端（`/usr/lib/voxt/omni/voxt_cuda_server.py`），支持 Qwen3-ASR（1.7B / 0.6B）、MOSS-Transcribe-Diarize（会议说话人分离）、Whisper 与 Silero VAD：
 
-          - **方式 A：对接已运行的 `sglang-omni` CUDA 服务（推荐）**
+          - **方式 A：一键安装独立 CUDA 运行环境（最省心，桌面图标直接可用）**
+            ```bash
+            voxt-setup-cuda          # 自动识别 NVIDIA GPU / CUDA 版本并安装 PyTorch + qwen-asr + transformers
+            voxt-setup-cuda --check  # 查看当前自动选中的 Python / PyTorch / GPU 状态
+            voxt
+            ```
+          - **方式 B：复用本机已有的 conda / venv PyTorch CUDA 环境**
+            Voxt 启动时会自动扫描 `~/.local/share/voxt/cuda-venv`、当前激活的 `$VIRTUAL_ENV` / `$CONDA_PREFIX`，以及 `miniconda3` / `miniforge3` / `anaconda3` / `/opt/conda` 下的环境；也可显式指定：
+            ```bash
+            export VOXT_CUDA_PYTHON=/path/to/your/conda/envs/asr/bin/python
+            voxt
+            ```
+          - **方式 C：对接已运行的 `sglang-omni` CUDA 服务（无需本机装 torch）**
             ```bash
             export VOXT_CUDA_BACKEND=sglang-proxy
             export VOXT_CUDA_BACKEND_URL=http://127.0.0.1:8000
-            voxt
-            ```
-          - **方式 B：由 Voxt 直接托管本地 PyTorch CUDA / Silero VAD 进程**
-            ```bash
-            # 如使用独立 conda/venv 环境，可指定 Python 解释器：
-            export VOXT_CUDA_PYTHON=/path/to/venv/bin/python
-            export VOXT_CUDA_BACKEND=hf-cuda
             voxt
             ```
 

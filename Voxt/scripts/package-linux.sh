@@ -85,7 +85,7 @@ if [[ "${SKIP_BUILD}" != "true" ]]; then
   "${SCRIPT_DIR}/build-linux.sh" "${build_args[@]}"
 fi
 
-for req in "${BUILD_DIR}/voxt" "${BUILD_DIR}/voxtnew-helper" "${BUILD_DIR}/libmygo-sqlite3.so" "${BUILD_DIR}/omni/voxt_cuda_server.py" "${BUILD_DIR}/omni/bin/qwen3_asr_server"; do
+for req in "${BUILD_DIR}/voxt" "${BUILD_DIR}/voxtnew-helper" "${BUILD_DIR}/libmygo-sqlite3.so" "${BUILD_DIR}/omni/voxt_cuda_server.py" "${BUILD_DIR}/omni/resolve-python.sh" "${BUILD_DIR}/omni/setup-cuda-env.sh" "${BUILD_DIR}/omni/bin/qwen3_asr_server"; do
   if [[ ! -f "${req}" ]]; then
     echo "Missing required build artifact: ${req}" >&2
     exit 1
@@ -122,8 +122,9 @@ cp "${BUILD_DIR}/voxt" "${TAR_STAGE}/voxt"
 cp "${BUILD_DIR}/voxtnew-helper" "${TAR_STAGE}/voxtnew-helper"
 cp "${BUILD_DIR}/libmygo-sqlite3.so" "${TAR_STAGE}/libmygo-sqlite3.so"
 cp -R "${BUILD_DIR}/omni" "${TAR_STAGE}/omni"
-chmod 0755 "${TAR_STAGE}/voxt" "${TAR_STAGE}/voxtnew-helper" "${TAR_STAGE}/omni/voxt_cuda_server.py" "${TAR_STAGE}/omni/bin/"*
+chmod 0755 "${TAR_STAGE}/voxt" "${TAR_STAGE}/voxtnew-helper" "${TAR_STAGE}/omni/voxt_cuda_server.py" "${TAR_STAGE}/omni/resolve-python.sh" "${TAR_STAGE}/omni/setup-cuda-env.sh" "${TAR_STAGE}/omni/bin/"*
 chmod 0644 "${TAR_STAGE}/libmygo-sqlite3.so"
+ln -sfn "omni/setup-cuda-env.sh" "${TAR_STAGE}/voxt-setup-cuda"
 
 [[ -f "${VOXT_DIR}/resources/icon.png" ]] && cp "${VOXT_DIR}/resources/icon.png" "${TAR_STAGE}/icon.png"
 [[ -f "${VOXT_DIR}/LICENSE" ]] && cp "${VOXT_DIR}/LICENSE" "${TAR_STAGE}/LICENSE"
@@ -146,8 +147,9 @@ mkdir -p "${APP_DIR}" "${BIN_DIR}" "${APPS_DIR}" "${ICON_DIR}"
 rm -rf "${APP_DIR}/omni"
 cp "${SELF_DIR}/voxt" "${SELF_DIR}/voxtnew-helper" "${SELF_DIR}/libmygo-sqlite3.so" "${APP_DIR}/"
 cp -R "${SELF_DIR}/omni" "${APP_DIR}/omni"
-chmod 0755 "${APP_DIR}/voxt" "${APP_DIR}/voxtnew-helper" "${APP_DIR}/omni/voxt_cuda_server.py" "${APP_DIR}/omni/bin/"*
+chmod 0755 "${APP_DIR}/voxt" "${APP_DIR}/voxtnew-helper" "${APP_DIR}/omni/voxt_cuda_server.py" "${APP_DIR}/omni/resolve-python.sh" "${APP_DIR}/omni/setup-cuda-env.sh" "${APP_DIR}/omni/bin/"*
 ln -sfn "${APP_DIR}/voxt" "${BIN_DIR}/voxt"
+ln -sfn "${APP_DIR}/omni/setup-cuda-env.sh" "${BIN_DIR}/voxt-setup-cuda"
 
 if [[ -f "${SELF_DIR}/icon.png" ]]; then
   cp "${SELF_DIR}/icon.png" "${ICON_DIR}/dev.hehehai.voxtnew.png"
@@ -170,6 +172,7 @@ DESKTOP
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APPS_DIR}" || true
 echo "Installed Voxt into ${APP_DIR} and linked ${BIN_DIR}/voxt"
 echo "Make sure ${BIN_DIR} is in your PATH, then run: voxt"
+echo "To install Voxt's isolated PyTorch CUDA speech runtime, run: voxt-setup-cuda"
 EOF
 chmod 0755 "${TAR_STAGE}/install-user.sh"
 
@@ -199,10 +202,13 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "${DEB_ROOT}/usr/lib/voxt/voxt" \
     "${DEB_ROOT}/usr/lib/voxt/voxtnew-helper" \
     "${DEB_ROOT}/usr/lib/voxt/omni/voxt_cuda_server.py" \
+    "${DEB_ROOT}/usr/lib/voxt/omni/resolve-python.sh" \
+    "${DEB_ROOT}/usr/lib/voxt/omni/setup-cuda-env.sh" \
     "${DEB_ROOT}/usr/lib/voxt/omni/bin/"*
   chmod 0644 "${DEB_ROOT}/usr/lib/voxt/libmygo-sqlite3.so"
 
   ln -sfn "../lib/voxt/voxt" "${DEB_ROOT}/usr/bin/voxt"
+  ln -sfn "../lib/voxt/omni/setup-cuda-env.sh" "${DEB_ROOT}/usr/bin/voxt-setup-cuda"
 
   printf '%s' "${DESKTOP_ENTRY_CONTENT}" > "${DEB_ROOT}/usr/share/applications/dev.hehehai.voxtnew.desktop"
   chmod 0644 "${DEB_ROOT}/usr/share/applications/dev.hehehai.voxtnew.desktop"
@@ -230,7 +236,7 @@ Installed-Size: ${INSTALLED_KB}
 Maintainer: Voxt Linux Contributors <voxt@sglang-omni.local>
 Homepage: https://github.com/sgl-project/sglang-omni
 Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, pipewire-pulse | pulseaudio, pulseaudio-utils, wl-clipboard, libsecret-tools, xdg-desktop-portal, python3
-Recommends: wtype, grim, fonts-noto-cjk
+Recommends: python3-venv, wtype, grim, fonts-noto-cjk
 Suggests: xdg-desktop-portal-gnome
 Description: Voxt AI voice input and local HTTP API for Ubuntu Wayland + CUDA
  Voxt provides fast local AI speech-to-text dictation, meeting transcription,
@@ -247,8 +253,9 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
+echo "Voxt installed. For local CUDA speech models (Qwen3-ASR / MOSS / Whisper), run once: voxt-setup-cuda"
 EOF
-  chmod 0755 "${DEB_ROOT}/DEBIAN/postinst"
+chmod 0755 "${DEB_ROOT}/DEBIAN/postinst"
 
   cat > "${DEB_ROOT}/DEBIAN/postrm" <<'EOF'
 #!/usr/bin/env bash
