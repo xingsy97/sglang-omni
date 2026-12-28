@@ -474,123 +474,35 @@ jobs:
           NOTES="$RUNNER_TEMP/linux-release-notes.md"
           DEB_NAME="voxt_${VERSION}_amd64.deb"
           TAR_NAME="Voxt-${VERSION}-linux-amd64.tar.gz"
-          cat > "$NOTES.tmpl" <<'EOF'
-          # Voxt v__VERSION__ for Linux (Ubuntu LTS Wayland + PipeWire + NVIDIA CUDA)
+          BASE_VERSION="${VERSION%%-linux.*}"
+          section="$(awk -v v="$BASE_VERSION" '/^## /{f = index($0, "[" v "]") || $2 == v; next} f' CHANGELOG.md)"
+          if [[ ! "$section" =~ [^[:space:]] ]]; then
+            section="$(awk '/^## /{f = index($0, "[Unreleased]") > 0; next} f' CHANGELOG.md)"
+          fi
+          {
+            cat <<EOF
+          ### Requirements
 
-          适用于 **Ubuntu 24.04 LTS / 22.04 LTS (x86_64)**，支持 GNOME Wayland 桌面环境、PipeWire 录音与会议音频回环、NVIDIA CUDA 本地语音识别（通过 `sglang-omni` / PyTorch CUDA），以及内置可选网络 HTTP API（含设置页可视化配置、请求审计日志、托盘状态提示与无头 `voxt serve` 模式）。
+          - Ubuntu 24.04 LTS, 22.04 LTS, or 26.04 LTS (x86_64) with GNOME on Wayland and PipeWire.
+          - NVIDIA GPU with CUDA drivers for local speech recognition (or an external \`sglang-omni\` server via \`VOXT_CUDA_BACKEND_URL\`).
 
-          ---
+          ### Install
 
-          ## 快速安装（推荐：Ubuntu / Debian `.deb` 安装包）
-
-          ```bash
-          # 1. 下载 .deb 安装包（或从下方 Assets 直接点击下载）
-          curl -fLO "https://github.com/__REPO__/releases/download/__TAG__/__DEB_NAME__"
-
-          # 2. 使用 apt 安装（会自动补齐 GTK3 / WebKitGTK / PipeWire / wl-clipboard 等系统依赖）
-          sudo apt update
-          sudo apt install -y "./__DEB_NAME__"
-
-          # 3. 首次安装本地 NVIDIA CUDA 语音模型运行环境（自动创建独立虚拟环境 ~/.local/share/voxt/cuda-venv）
-          #    若机器已有含 PyTorch CUDA 的 conda/venv 环境，Voxt 也会自动发现并优先使用；
-          #    可通过 `voxt-setup-cuda --check` 先查看当前检测结果。
-          voxt-setup-cuda
-
-          # 4. 启动桌面应用，或以无头 HTTP API 模式启动
-          voxt
-          # 或者无头服务模式：
-          # voxt serve --listen 127.0.0.1:18765 --token "your-secret-token"
-          ```
-
-          卸载方式：
-          ```bash
-          sudo apt remove voxt
-          ```
-
-          ---
-
-          ## 免 Root / 通用 Linux 安装（`.tar.gz` 绿色免安装包）
-
-          适合无 `sudo` 权限，或 Fedora / Arch 等其他 Linux 发行版：
-
-          ```bash
-          curl -fLO "https://github.com/__REPO__/releases/download/__TAG__/__TAR_NAME__"
-          tar -xzf "__TAR_NAME__"
-          cd "Voxt-__VERSION__-linux-amd64"
-
-          # 方式 A：直接原地运行（voxtnew-helper、libmygo-sqlite3.so、omni 全部自包含）
-          ./voxt
-
-          # 方式 B：一键安装到当前用户目录 ~/.local（含桌面启动器图标）
-          ./install-user.sh
-          ```
-
-          > 非 Ubuntu 发行版请确保已安装系统库：`gtk3`、`webkit2gtk-4.1`、`pipewire-pulse`、`wl-clipboard`、`libsecret`、`xdg-desktop-portal`、`python3`。
-
-          ---
-
-          ## 可选配置
-
-          ### 1. NVIDIA CUDA 本地语音识别后端
-
-          已内置自包含的 CUDA 语音服务端（`/usr/lib/voxt/omni/voxt_cuda_server.py`），支持 Qwen3-ASR（1.7B / 0.6B）、MOSS-Transcribe-Diarize（会议说话人分离）、Whisper 与 Silero VAD：
-
-          - **方式 A：一键安装独立 CUDA 运行环境（最省心，桌面图标直接可用）**
-            ```bash
-            voxt-setup-cuda          # 自动识别 NVIDIA GPU / CUDA 版本并安装 PyTorch + qwen-asr + transformers
-            voxt-setup-cuda --check  # 查看当前自动选中的 Python / PyTorch / GPU 状态
-            voxt
-            ```
-            网络较慢或 `pypi.nvidia.com` 易超时时，脚本已内置默认 `UV_CONCURRENT_DOWNLOADS=2`、`UV_HTTP_TIMEOUT=300`、`UV_HTTP_RETRIES=10`、自动选用 Python 3.12 且支持零信任镜像加速（仍强制 SHA-256 哈希校验）：
-            ```bash
-            voxt-setup-cuda --pypi-mirror https://pypi.tuna.tsinghua.edu.cn/simple
-            ```
-            > **供应链安全加固**：`voxt-setup-cuda` 默认严格使用随包附带的 **单源 SHA-256 锁定文件**（`/usr/lib/voxt/omni/locks/*.lock`，覆盖 Ubuntu 24.04 Python 3.12 与 Ubuntu 22.04 Python 3.10 的 `cu128`/`cu126`/`cu124`/`cpu`），强制启用 `--require-hashes --only-binary=:all: --no-deps`，禁止执行任意 `setup.py` 源码构建、禁止跨索引混装（`--extra-index-url`），且 HuggingFace 模型下载默认锁定到经校验的 40 位 Git Commit SHA 并最小化 `trust_remote_code`。
-          - **方式 B：复用本机已有的 conda / venv PyTorch CUDA 环境**
-            Voxt 启动时会自动扫描 `~/.local/share/voxt/cuda-venv`、当前激活的 `$VIRTUAL_ENV` / `$CONDA_PREFIX`，以及 `miniconda3` / `miniforge3` / `anaconda3` / `/opt/conda` 下的环境；也可显式指定：
-            ```bash
-            export VOXT_CUDA_PYTHON=/path/to/your/conda/envs/asr/bin/python
-            voxt
-            ```
-          - **方式 C：对接已运行的 `sglang-omni` CUDA 服务（无需本机装 torch）**
-            ```bash
-            export VOXT_CUDA_BACKEND=sglang-proxy
-            export VOXT_CUDA_BACKEND_URL=http://127.0.0.1:8000
-            voxt
-            ```
-
-          ### 2. 单修饰键按住说话（Push-to-Talk）与零弹窗 Wayland 粘贴（可选）
-
-          默认通过 `xdg-desktop-portal` GlobalShortcuts 即可工作；如需单键按住说话（如 Right Alt）或 `/dev/uinput` 直接粘贴，可一次性配置 `udev` 规则并重新登录桌面：
-
-          ```bash
-          sudo usermod -aG input "$USER"
-          sudo cp /usr/share/doc/voxt/99-voxt-uinput.rules /etc/udev/rules.d/99-voxt-uinput.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger
-          ```
-
-          ---
-
-          ## 文件与校验（SHA-256）
-
-          - `__DEB_NAME__` — Ubuntu / Debian x86_64 安装包（含桌面图标、`/usr/bin/voxt`、`voxtnew-helper`、`libmygo-sqlite3.so` 与 CUDA `omni` 运行时）
-          - `__TAR_NAME__` — 便携自包含压缩包（含 `install-user.sh`）
-          - `SHA256SUMS` — 全部发布文件的 SHA-256 校验值
-
-          ```bash
-          sha256sum -c SHA256SUMS
-          ```
-
-          Built from commit `__SHA__` by the **Voxt Linux Release** workflow on `ubuntu-24.04` (verified with live `.deb` installation, helper protocol handshake, CUDA runtime smoke test, and headless HTTP API check).
+          - Debian / Ubuntu: install \`${DEB_NAME}\` with \`sudo apt update && sudo apt install -y ./${DEB_NAME}\`, run \`voxt-setup-cuda\` once to set up the SHA-256-verified CUDA speech runtime (\`~/.local/share/voxt/cuda-venv\`), then launch \`voxt\` (or \`voxt serve\` for the headless HTTP API).
+          - Portable archive: extract \`${TAR_NAME}\` and run \`./voxt\`, or install into \`~/.local\` with \`./install-user.sh\`.
+          - Optional single-modifier push-to-talk and zero-prompt Wayland paste: add your user to the \`input\` group and install \`/usr/share/doc/voxt/99-voxt-uinput.rules\` into \`/etc/udev/rules.d/\`.
+          - Verify integrity with \`sha256sum -c SHA256SUMS\`.
           EOF
-          sed \
-            -e "s|__VERSION__|${VERSION}|g" \
-            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
-            -e "s|__TAG__|${TAG}|g" \
-            -e "s|__DEB_NAME__|${DEB_NAME}|g" \
-            -e "s|__TAR_NAME__|${TAR_NAME}|g" \
-            -e "s|__SHA__|${GITHUB_SHA}|g" \
-            "$NOTES.tmpl" > "$NOTES"
+            if [[ "$section" =~ [^[:space:]] ]]; then
+              printf '\n%s\n' "$section"
+            fi
+            cat <<EOF
+
+          ### Build
+
+          - Built from \`${GITHUB_SHA}\` by the Voxt Linux Release workflow on \`ubuntu-24.04\`. Verified with \`.deb\` installation, helper handshake, SHA-256 CUDA lockfile setup, CUDA fail-fast check, and headless HTTP API smoke tests. The SHA-256 checksums are attached.
+          EOF
+          } > "$NOTES"
 
           extra_flags=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
@@ -600,7 +512,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "==> Updating existing GitHub Release $TAG"
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "Voxt v${VERSION} (Linux)" \
+              --title "Voxt v${VERSION} for Linux" \
               --notes-file "$NOTES" \
               "${extra_flags[@]}"
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RELEASE_DIR"/*
@@ -608,7 +520,7 @@ jobs:
             echo "==> Creating GitHub Release $TAG"
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Voxt v${VERSION} (Linux)" \
+              --title "Voxt v${VERSION} for Linux" \
               --notes-file "$NOTES" \
               "${extra_flags[@]}" \
               "$RELEASE_DIR"/*

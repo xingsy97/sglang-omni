@@ -10,7 +10,6 @@ import (
 
 func httpAPISection(c *ui.Context, state *httpAPIViewState, actions httpAPIActions, local *settingsPrivacyLocalUI) {
 	t := c.Theme()
-	sectionTitle(c, i18n.T("HTTP API"))
 
 	settingRow(c, "priv-http-api", i18n.T("Enable HTTP API"), i18n.T("Expose Voxt's transcription, translation, rewrite, dictionary and history endpoints over HTTP (OpenAI-compatible). Off by default."), func() {
 		if ui.Switch(c.Key("priv-http-api"), &local.httpAPIEnabled).Label(i18n.T("Allow network calls")).Disabled(state.EnvOverride).Changed() {
